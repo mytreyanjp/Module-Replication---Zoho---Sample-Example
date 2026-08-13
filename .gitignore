@@ -1,0 +1,19 @@
+# Environment & Secrets
+.env
+*.env
+config.json
+test.json
+test
+
+# Python Cache & Bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Operating System & IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
