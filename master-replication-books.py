@@ -1,5 +1,6 @@
 import copy
 import json
+import os
 import re
 import time
 import requests
@@ -8,24 +9,40 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 # ==========================================
-# COOKIE-BASED CONFIGURATION
+# COOKIE-BASED CONFIGURATION (LOADED FROM .ENV)
 # ==========================================
 
-DOMAIN = "localzoho.com"
+def load_env():
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if os.path.exists(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and k not in os.environ:
+                    os.environ[k] = v
 
-# Paste your Master Org and Child Org browser cookies and CSRF tokens below
-USER_COOKIE = "BuildCookie_128074354=1; BuildCookie_128077169=1; ZohoBooksRef=https%3A%2F%2Fbooks.localzoho.com%2F; ZohoBooksPageURL=https%3A%2F%2Fbooks.localzoho.com%2Fhome; zalb_c253519ea7=0d3939ba013a2eb5f7643c849e7aa386; drecn=e403d5c992eba5e493d9f22e6a53645cdfde867a036b173d9309357a1f0540e55f2a3768ec1a95c94c4673fe7932c29a6a10b8a07ed8a1238b700921090b8997; showEditorLeftPane=undefined; siq1.zohocares-_zldp=dMx6e5HtWrVeubcTUbmLKTnPYVBVgOe0kU1yAFYJqsN1Mexml6xUNEoWLMPrlTT6smJAHoNqm4M%3D; siq1.zohocares-_zldt=07e96b33-dabd-49aa-9ff0-183acdf34395-2; zalb_c8481e98e2=dbc5977522b3f61ac82e1d6f472ca911; ignore_query_without_pk_in_selected_column=true; ignore_join_with_out_index=true; zalb_ca682771a0=458b65313e5bdcba68ba2f2ce10fdc24; ZohoMarkSrc=\"salman:test|salman2:test2|salman3:test3\"; cookie-uid=\"5403c983-6079-4eae-b733-2f69salman4c_a895\"; digitalmarketing-_zldp=GRXyv%2BoJgbCCka3a0Mqt1P1Lpy%2F2fkoH%2BBb1BPnDTVcBA5yFaYm%2FxbPRJUepg3W9f2G6cVQ2W%2Fc%3D; digitalmarketing-_zldt=74180658-d096-48e2-9398-f1038ffc475b-0; JSESSIONID=E18F10C070AC74D6D3FAB82B450B01C6; _zcsrdt=e4a183fa-560f-4b0c-baaf-0f67af7fe160; ZohoMarkRef=\"https://www.localzoho.com/in/books/\"; __Secure-iamsdt=0.CAESdBIwef87Jqp_RXxhXE2JdHeH4-zYQMoLo9RfvYiGwQLfMusZNyxr3rBxFPlNO1qHGXP8GkDPLZmQkDa8ouhNReaZiuOYMI2JxTybuII4_UgreGFa72jvAsrWHotlb--x7vJi0_5d40UiYDJ8HeN8qmFeiVAeGkcwRQIgD_kbwUkyALvAxQziTdT4LwHA94EP8MKpUNWFU9aNPp8CIQCnntRCxejjMVYCVCzGw0x1GTfXyp924o778-Nhxe-9CCCbl4aKs4z3oSc; _iamadt=79ff3b26aa7f457c615c4d89747787e3ecd840ca0ba3d45fbd8886c102df32eb19372c6bdeb07114f94d3b5a871973fc; _iambdt=cf2d99909036bca2e84d45e6998ae398308d89c53c9bb88238fd482b78615aef68ef02cad61e8b656fefb1eef262d3fe5de3452260327c1de37caa615e89501e; zbcscook=c5669e2d395058e1cc94d893d686b1e039bed60819b84d167582e60fb9459106879b38d22767887c3f828517305d659d4b01ca2e4f789b8684a75a6d1ae8d2fd; CT_CSRF_TOKEN=c5669e2d395058e1cc94d893d686b1e039bed60819b84d167582e60fb9459106879b38d22767887c3f828517305d659d4b01ca2e4f789b8684a75a6d1ae8d2fd; CSRF_TOKEN=c5669e2d395058e1cc94d893d686b1e039bed60819b84d167582e60fb9459106879b38d22767887c3f828517305d659d4b01ca2e4f789b8684a75a6d1ae8d2fd; BuildCookie_128074354=1; BuildCookie_128077169=1; zalb_zid=128074354; MU=2-b93245a78355452ac727c8e6207f9c01a082926f4e183d75;".strip()
+load_env()
+
+DOMAIN = os.environ.get("MASTER_DOMAIN", "localzoho.com")
+
+USER_COOKIE = os.environ.get("MASTER_COOKIE", "")
+MASTER_CSRF = os.environ.get("MASTER_CSRF_TOKEN", "")
 
 MASTER_CONFIG = {
-    "org_id": "128074354",
+    "org_id": os.environ.get("MASTER_ORG_ID", "128074354"),
     "cookie": USER_COOKIE,
-    "csrf_token": "zbcsparam=c5669e2d395058e1cc94d893d686b1e039bed60819b84d167582e60fb9459106879b38d22767887c3f828517305d659d4b01ca2e4f789b8684a75a6d1ae8d2fd",
+    "csrf_token": MASTER_CSRF,
 }
 
 CHILD_CONFIG = {
-    "org_id": "128077169",
-    "cookie": USER_COOKIE,
-    "csrf_token": "zbcsparam=c5669e2d395058e1cc94d893d686b1e039bed60819b84d167582e60fb9459106879b38d22767887c3f828517305d659d4b01ca2e4f789b8684a75a6d1ae8d2fd",
+    "org_id": (os.environ.get("CHILD_ORG_IDS", "128077169")).split(",")[0].strip(),
+    "cookie": os.environ.get("CHILD_COOKIE") or USER_COOKIE,
+    "csrf_token": os.environ.get("CHILD_CSRF_TOKEN") or MASTER_CSRF,
 }
 
 MODULES_ENDPOINT = f"https://books.{DOMAIN}/api/v3/settings/modules"
@@ -36,25 +53,68 @@ LAYOUTS_ENDPOINT = f"https://books.{DOMAIN}/api/v3/settings/layouts"
 STANDARD_MODULES = [
     # Sales & Customers
     {"name": "Customer", "entity": "customer", "line_item_entity": None},
+    {"name": "Contact", "entity": "contact", "line_item_entity": None},
     {"name": "Estimate", "entity": "estimate", "line_item_entity": "estimate_item"},
     {"name": "Sales Order", "entity": "salesorder", "line_item_entity": "salesorder_item"},
     {"name": "Invoice", "entity": "invoice", "line_item_entity": "invoice_item"},
-    {"name": "Recurring Invoice", "entity": "recurring_invoice", "line_item_entity": None},
+    {"name": "Recurring Invoice", "entity": "recurring_invoice", "line_item_entity": "recurring_invoice_item"},
     {"name": "Credit Note", "entity": "creditnote", "line_item_entity": "creditnote_item"},
+    {"name": "Sales Return", "entity": "salesreturn", "line_item_entity": "salesreturn_item"},
+    {"name": "Delivery Challan", "entity": "delivery_challan", "line_item_entity": "delivery_challan_item"},
+    {"name": "Package", "entity": "package", "line_item_entity": "package_item"},
+    {"name": "Shipment Order", "entity": "shipment_order", "line_item_entity": None},
+    {"name": "Retainer Invoice", "entity": "retainer_invoice", "line_item_entity": "retainer_invoice_item"},
+    {"name": "Customer Payment", "entity": "customer_payment", "line_item_entity": None},
+    {"name": "Payment", "entity": "payment", "line_item_entity": None},
+    {"name": "Sales Receipt", "entity": "sales_receipt", "line_item_entity": "sales_receipt_item"},
+    {"name": "Quote", "entity": "quote", "line_item_entity": None},
+
     # Purchases & Vendors
     {"name": "Vendor", "entity": "vendor", "line_item_entity": None},
+    {"name": "Vendor Credit", "entity": "vendor_credit", "line_item_entity": "vendor_credit_item"},
     {"name": "Expense", "entity": "expense", "line_item_entity": None},
     {"name": "Recurring Expense", "entity": "recurring_expense", "line_item_entity": None},
     {"name": "Purchase Order", "entity": "purchaseorder", "line_item_entity": "purchaseorder_item"},
     {"name": "Bill", "entity": "bill", "line_item_entity": "bill_item"},
-    # Inventory & Items
+    {"name": "Recurring Bill", "entity": "recurring_bill", "line_item_entity": "recurring_bill_item"},
+    {"name": "Purchase Receive", "entity": "purchase_receive", "line_item_entity": "purchase_receive_item"},
+    {"name": "Vendor Payment", "entity": "vendor_payment", "line_item_entity": None},
+    {"name": "Debit Note", "entity": "debit_note", "line_item_entity": "debit_note_item"},
+    {"name": "Purchase Request", "entity": "purchase_request", "line_item_entity": None},
+    {"name": "RFQ", "entity": "rfq", "line_item_entity": None},
+
+    # Inventory, Operations & Manufacturing
     {"name": "Item", "entity": "item", "line_item_entity": None},
+    {"name": "Composite Item", "entity": "composite_item", "line_item_entity": None},
+    {"name": "Item Group", "entity": "item_group", "line_item_entity": None},
+    {"name": "Pricebook", "entity": "pricebook", "line_item_entity": None},
+    {"name": "Inventory Adjustment", "entity": "inventory_adjustment", "line_item_entity": "inventory_adjustment_item"},
+    {"name": "Transfer Order", "entity": "transfer_order", "line_item_entity": "transfer_order_item"},
+    {"name": "Bill of Materials", "entity": "bill_of_materials", "line_item_entity": "bill_of_materials_item"},
+    {"name": "Work Order", "entity": "work_order", "line_item_entity": "work_order_item"},
+    {"name": "Manufacturing Order", "entity": "manufacturing_order", "line_item_entity": None},
+    {"name": "Production Order", "entity": "production_order", "line_item_entity": None},
+    {"name": "Batch", "entity": "batch", "line_item_entity": None},
+    {"name": "Serial Number", "entity": "serial_number", "line_item_entity": None},
+    {"name": "Warehouse", "entity": "warehouse", "line_item_entity": None},
+
     # Projects & Time Tracking
     {"name": "Project", "entity": "project", "line_item_entity": None},
     {"name": "Task", "entity": "task", "line_item_entity": None},
     {"name": "Timesheet", "entity": "timesheet", "line_item_entity": None},
-    # Accountant
+    {"name": "Time Entry", "entity": "time_entry", "line_item_entity": None},
+
+    # Accountant & Banking
+    {"name": "Chart of Accounts / Account", "entity": "account", "line_item_entity": None},
     {"name": "Journal", "entity": "journal", "line_item_entity": None},
+    {"name": "Budget", "entity": "budget", "line_item_entity": None},
+    {"name": "Fixed Asset", "entity": "fixed_asset", "line_item_entity": None},
+    {"name": "Bank Account", "entity": "bank_account", "line_item_entity": None},
+    {"name": "Banking", "entity": "banking", "line_item_entity": None},
+    {"name": "Bank Rule", "entity": "bank_rule", "line_item_entity": None},
+    {"name": "Currency", "entity": "currency", "line_item_entity": None},
+    {"name": "Tax", "entity": "tax", "line_item_entity": None},
+    {"name": "Branch", "entity": "branch", "line_item_entity": None},
 ]
 
 

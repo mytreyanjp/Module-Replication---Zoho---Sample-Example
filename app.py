@@ -34,27 +34,70 @@ load_env()
 # ==========================================
 
 STANDARD_MODULES = [
+    # Sales & Customers
     {"name": "Customer", "entity": "customer", "line_item_entity": None},
     {"name": "Contact", "entity": "contact", "line_item_entity": None},
     {"name": "Estimate", "entity": "estimate", "line_item_entity": "estimate_item"},
     {"name": "Sales Order", "entity": "salesorder", "line_item_entity": "salesorder_item"},
     {"name": "Invoice", "entity": "invoice", "line_item_entity": "invoice_item"},
-    {"name": "Recurring Invoice", "entity": "recurring_invoice", "line_item_entity": None},
+    {"name": "Recurring Invoice", "entity": "recurring_invoice", "line_item_entity": "recurring_invoice_item"},
     {"name": "Credit Note", "entity": "creditnote", "line_item_entity": "creditnote_item"},
-    {"name": "Sales Return", "entity": "salesreturn", "line_item_entity": None},
+    {"name": "Sales Return", "entity": "salesreturn", "line_item_entity": "salesreturn_item"},
+    {"name": "Delivery Challan", "entity": "delivery_challan", "line_item_entity": "delivery_challan_item"},
+    {"name": "Package", "entity": "package", "line_item_entity": "package_item"},
+    {"name": "Shipment Order", "entity": "shipment_order", "line_item_entity": None},
+    {"name": "Retainer Invoice", "entity": "retainer_invoice", "line_item_entity": "retainer_invoice_item"},
+    {"name": "Customer Payment", "entity": "customer_payment", "line_item_entity": None},
+    {"name": "Payment", "entity": "payment", "line_item_entity": None},
+    {"name": "Sales Receipt", "entity": "sales_receipt", "line_item_entity": "sales_receipt_item"},
+    {"name": "Quote", "entity": "quote", "line_item_entity": None},
+
+    # Purchases & Vendors
     {"name": "Vendor", "entity": "vendor", "line_item_entity": None},
+    {"name": "Vendor Credit", "entity": "vendor_credit", "line_item_entity": "vendor_credit_item"},
     {"name": "Expense", "entity": "expense", "line_item_entity": None},
     {"name": "Recurring Expense", "entity": "recurring_expense", "line_item_entity": None},
     {"name": "Purchase Order", "entity": "purchaseorder", "line_item_entity": "purchaseorder_item"},
     {"name": "Bill", "entity": "bill", "line_item_entity": "bill_item"},
+    {"name": "Recurring Bill", "entity": "recurring_bill", "line_item_entity": "recurring_bill_item"},
+    {"name": "Purchase Receive", "entity": "purchase_receive", "line_item_entity": "purchase_receive_item"},
+    {"name": "Vendor Payment", "entity": "vendor_payment", "line_item_entity": None},
+    {"name": "Debit Note", "entity": "debit_note", "line_item_entity": "debit_note_item"},
+    {"name": "Purchase Request", "entity": "purchase_request", "line_item_entity": None},
+    {"name": "RFQ", "entity": "rfq", "line_item_entity": None},
+
+    # Inventory, Operations & Manufacturing
     {"name": "Item", "entity": "item", "line_item_entity": None},
-    {"name": "Bill of Materials", "entity": "bill_of_materials", "line_item_entity": None},
-    {"name": "Inventory Adjustment", "entity": "inventory_adjustment", "line_item_entity": None},
-    {"name": "Transfer Order", "entity": "transfer_order", "line_item_entity": None},
+    {"name": "Composite Item", "entity": "composite_item", "line_item_entity": None},
+    {"name": "Item Group", "entity": "item_group", "line_item_entity": None},
+    {"name": "Pricebook", "entity": "pricebook", "line_item_entity": None},
+    {"name": "Inventory Adjustment", "entity": "inventory_adjustment", "line_item_entity": "inventory_adjustment_item"},
+    {"name": "Transfer Order", "entity": "transfer_order", "line_item_entity": "transfer_order_item"},
+    {"name": "Bill of Materials", "entity": "bill_of_materials", "line_item_entity": "bill_of_materials_item"},
+    {"name": "Work Order", "entity": "work_order", "line_item_entity": "work_order_item"},
+    {"name": "Manufacturing Order", "entity": "manufacturing_order", "line_item_entity": None},
+    {"name": "Production Order", "entity": "production_order", "line_item_entity": None},
+    {"name": "Batch", "entity": "batch", "line_item_entity": None},
+    {"name": "Serial Number", "entity": "serial_number", "line_item_entity": None},
+    {"name": "Warehouse", "entity": "warehouse", "line_item_entity": None},
+
+    # Projects & Time Tracking
     {"name": "Project", "entity": "project", "line_item_entity": None},
     {"name": "Task", "entity": "task", "line_item_entity": None},
     {"name": "Timesheet", "entity": "timesheet", "line_item_entity": None},
+    {"name": "Time Entry", "entity": "time_entry", "line_item_entity": None},
+
+    # Accountant & Banking
+    {"name": "Chart of Accounts / Account", "entity": "account", "line_item_entity": None},
     {"name": "Journal", "entity": "journal", "line_item_entity": None},
+    {"name": "Budget", "entity": "budget", "line_item_entity": None},
+    {"name": "Fixed Asset", "entity": "fixed_asset", "line_item_entity": None},
+    {"name": "Bank Account", "entity": "bank_account", "line_item_entity": None},
+    {"name": "Banking", "entity": "banking", "line_item_entity": None},
+    {"name": "Bank Rule", "entity": "bank_rule", "line_item_entity": None},
+    {"name": "Currency", "entity": "currency", "line_item_entity": None},
+    {"name": "Tax", "entity": "tax", "line_item_entity": None},
+    {"name": "Branch", "entity": "branch", "line_item_entity": None},
 ]
 
 job_state = {
