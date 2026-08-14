@@ -298,8 +298,8 @@ def build_strict_create_payload(field_dict: dict, child_entity: str, layout_meta
     elif dt in ("attachment", "image"):
         payload["show_on_pdf"] = field_dict.get("show_on_pdf", False)
 
-    # 4. Decimal / Percent Handling
-    elif dt in ("decimal", "percent"):
+    # 4. Decimal / Currency / Amount / Percent Handling
+    elif dt in ("decimal", "amount", "percent", "currency"):
         prec = field_dict.get("decimal_places") or field_dict.get("decimal_precision") or f_meta.get("field_preferences", {}).get("decimal_precision")
         if prec is not None:
             payload["decimal_places"] = prec
@@ -308,6 +308,54 @@ def build_strict_create_payload(field_dict: dict, child_entity: str, layout_meta
     elif dt in ("check_box", "boolean"):
         if "default_value" in field_dict:
             payload["default_value"] = field_dict["default_value"]
+
+    # 6. Lookup Relation Handling
+    elif dt == "lookup":
+        parent_ent = (field_dict.get("parent_entity") or 
+                      field_dict.get("relation_entity") or 
+                      field_dict.get("rel_entity") or 
+                      field_dict.get("rel_module") or 
+                      field_dict.get("lookup_entity") or 
+                      field_dict.get("target_entity") or 
+                      field_dict.get("lookup_module") or 
+                      f_meta.get("parent_entity") or 
+                      f_meta.get("relation_entity") or 
+                      f_meta.get("rel_entity") or 
+                      f_meta.get("rel_module") or 
+                      f_meta.get("lookup_entity") or 
+                      field_dict.get("field_preferences", {}).get("parent_entity") or 
+                      field_dict.get("field_preferences", {}).get("rel_entity"))
+
+        rel_list = (field_dict.get("related_list_name") or 
+                    field_dict.get("relation_list_name") or 
+                    field_dict.get("related_list_label") or 
+                    f_meta.get("related_list_name") or 
+                    f_meta.get("relation_list_name") or 
+                    f_meta.get("related_list_label") or 
+                    field_dict.get("field_preferences", {}).get("related_list_name") or 
+                    field_dict.get("field_preferences", {}).get("relation_list_name"))
+
+        if not rel_list:
+            rel_list = f"{str(lbl)} Details" if lbl else "Related Records"
+
+        if parent_ent:
+            p_ent = str(parent_ent).strip().lower()
+            if p_ent in ("customer", "customers", "client"): p_ent = "customer"
+            elif p_ent in ("vendor", "vendors", "supplier", "suppliers"): p_ent = "vendor"
+            elif p_ent in ("salesorder", "salesorders", "sales_order", "sales_orders"): p_ent = "salesorder"
+            elif p_ent in ("purchaseorder", "purchaseorders", "purchase_order", "purchase_orders"): p_ent = "purchaseorder"
+            elif p_ent in ("warehouse", "warehouses"): p_ent = "warehouse"
+            elif p_ent in ("user", "users", "staff", "employee"): p_ent = "users"
+            payload["parent_entity"] = p_ent
+            payload["relation_entity"] = p_ent
+
+        if rel_list:
+            payload["related_list_name"] = str(rel_list).strip()
+            payload["relation_list_name"] = str(rel_list).strip()
+
+        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
+        elif f_meta.get("lookup_type") is not None: payload["lookup_type"] = f_meta["lookup_type"]
+        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     return payload
 
@@ -353,6 +401,17 @@ def build_strict_update_payload(field_dict: dict, child_entity: str, layout_meta
         payload["autonumber_prefix"] = str(prefix)
         payload["autonumber_start"] = str(start)
         payload["autonumber_suffix"] = str(suffix)
+    elif dt == "lookup":
+        parent_ent = field_dict.get("parent_entity") or field_dict.get("relation_entity") or f_meta.get("parent_entity")
+        rel_list = field_dict.get("related_list_name") or field_dict.get("relation_list_name") or f_meta.get("related_list_name")
+        if parent_ent:
+            payload["parent_entity"] = str(parent_ent).strip().lower()
+            payload["relation_entity"] = str(parent_ent).strip().lower()
+        if rel_list:
+            payload["related_list_name"] = str(rel_list).strip()
+            payload["relation_list_name"] = str(rel_list).strip()
+        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
+        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     for k in ["customfield_values", "values", "options"]:
         if field_dict.get(k):
@@ -457,6 +516,9 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                 if data_type == "autonumber":
                     for k in ["autonumber_prefix", "autonumber_start", "autonumber_suffix"]:
                         if clean_crt.get(k): min_payload[k] = clean_crt[k]
+                if data_type == "lookup":
+                    for k in ["parent_entity", "relation_entity", "related_list_name", "relation_list_name", "lookup_type", "relation_type"]:
+                        if clean_crt.get(k): min_payload[k] = clean_crt[k]
 
                 retry_res = requests.post(endpoints["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_payload, verify=False)
                 if retry_res.status_code in (200, 201) and retry_res.json().get("code") == 0:
@@ -505,24 +567,32 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                             s_new_id = str(s_res_data.get("customfield_id") or s_res_data.get("field_id", ""))
                             if s_new_id and sm_id:
                                 field_id_map[sm_id] = s_new_id
+                        else:
+                            min_sub = {"label": str(s_label), "data_type": smf.get("data_type", "string"), "entity": sub_entity, "show_on_pdf": True}
+                            sub_retry = requests.post(endpoints["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_sub, verify=False)
+                            if sub_retry.status_code in (200, 201) and sub_retry.json().get("code") == 0:
+                                s_res_data = sub_retry.json().get("data") or sub_retry.json().get("customfield") or sub_retry.json().get("field") or sub_retry.json()
+                                s_new_id = str(s_res_data.get("customfield_id") or s_res_data.get("field_id", ""))
+                                if s_new_id and sm_id:
+                                    field_id_map[sm_id] = s_new_id
 
     return field_id_map, table_id_map
 
 
 def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict, headers_c: dict, master_org_id: str, child_org_id: str, field_id_map: dict, master_layout: dict, endpoints: dict):
-    """Synchronizes page layout sections, multi-column positions, and creates table subforms seamlessly."""
+    """Reconstructs the sections, columns, and custom field placement in Child Org."""
     params_c = {"organization_id": child_org_id, "entity": child_entity}
-
     c_resp = requests.get(endpoints["layouts"], headers=headers_c, params=params_c, verify=False)
     if c_resp.status_code != 200 or not c_resp.json().get("layouts"):
+        print(f"  [Layout Note] No existing layout found for entity '{child_entity}' in Child Org.")
         return
-    child_layout_id = c_resp.json()["layouts"][0].get("layout_id")
 
+    child_layout_id = c_resp.json()["layouts"][0].get("layout_id")
     c_detail_resp = requests.get(f"{endpoints['layouts']}/{child_layout_id}", headers=headers_c, params=params_c, verify=False)
     if c_detail_resp.status_code != 200:
         return
-    child_layout = c_detail_resp.json().get("layout", {})
 
+    child_layout = c_detail_resp.json().get("layout", {})
     c_fields_resp = requests.get(endpoints["fields"], headers=headers_c, params=params_c, verify=False)
     child_all_fields = (c_fields_resp.json().get("fields") or c_fields_resp.json().get("customfields") or []) if c_fields_resp.status_code == 200 else []
 
@@ -534,119 +604,85 @@ def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict
     for f in child_all_fields:
         cid = str(f.get("customfield_id") or f.get("field_id", ""))
         fname = (f.get("field_name") or f.get("api_name") or "").strip().lower()
-        lbl = (f.get("label") or f.get("field_name_formatted") or "").strip().lower()
+        flbl = (f.get("field_name_formatted") or f.get("label") or "").strip().lower()
 
         if cid:
             child_field_by_id[cid] = f
         if fname:
             child_field_by_name[fname] = f
-        if lbl:
-            child_field_by_label[lbl] = f
+        if flbl:
+            child_field_by_label[flbl] = f
 
-        if fname == "record_name" or f.get("field_preferences", {}).get("is_default_field"):
-            child_default_field = copy.deepcopy(f)
+        if not child_default_field and (fname == "record_name" or f.get("is_primary_field") or not f.get("is_custom_field")):
+            child_default_field = f
 
     child_sec_by_name = {}
-    child_existing_tables = {}
-    for cs in child_layout.get("sections", []):
-        s_name = (cs.get("name") or "").strip().lower()
-        s_type = cs.get("type", "section")
-        if s_name:
-            child_sec_by_name[(s_name, s_type)] = cs
+    for c_sec in child_layout.get("sections", []):
+        s_name = (c_sec.get("name") or "").strip().lower()
+        s_type = c_sec.get("type", "section")
+        child_sec_by_name[(s_name, s_type)] = c_sec
 
-        if s_type == "table":
-            t_det = cs.get("table_details", {})
-            t_lbl = (t_det.get("label") or cs.get("name") or "").strip().lower()
-            t_fname = (t_det.get("field_name") or "").strip().lower()
-            if t_lbl:
-                child_existing_tables[t_lbl] = cs
-            if t_fname:
-                child_existing_tables[t_fname] = cs
-            for tf in t_det.get("table_fields", []):
-                t_cid = str(tf.get("customfield_id") or tf.get("field_id", ""))
-                t_fname = (tf.get("field_name") or tf.get("api_name") or "").strip().lower()
-                t_lbl = (tf.get("label") or tf.get("field_name_formatted") or "").strip().lower()
-                if t_cid:
-                    child_field_by_id[t_cid] = tf
-                if t_fname:
-                    child_field_by_name[t_fname] = tf
-                if t_lbl:
-                    child_field_by_label[t_lbl] = tf
-
-        for col in cs.get("columns", []):
-            if isinstance(col, list):
-                for f in col:
-                    if isinstance(f, dict):
-                        cid = str(f.get("customfield_id") or f.get("field_id", ""))
-                        fname = (f.get("field_name") or f.get("api_name") or "").strip().lower()
-                        lbl = (f.get("label") or f.get("field_name_formatted") or "").strip().lower()
-                        if cid and cid not in child_field_by_id:
-                            child_field_by_id[cid] = f
-                        if fname and fname not in child_field_by_name:
-                            child_field_by_name[fname] = f
-                        if lbl and lbl not in child_field_by_label:
-                            child_field_by_label[lbl] = f
-
-    master_sections = master_layout.get("sections", [])
     new_sections = []
     update_fields = []
     record_name_placed = False
 
-    for s_idx, m_sec in enumerate(master_sections):
+    for s_idx, m_sec in enumerate(master_layout.get("sections", [])):
+        sec_name = m_sec.get("name") or "General Information"
+        sec_name_l = sec_name.strip().lower()
         sec_type = m_sec.get("type", "section")
-        sec_name = (m_sec.get("name") or "").strip()
-        sec_name_l = sec_name.lower()
 
         if sec_type == "table":
             m_t_det = m_sec.get("table_details", {})
-            t_lbl = (m_t_det.get("label") or sec_name).strip()
-            t_lbl_l = t_lbl.lower()
+            t_lbl = m_t_det.get("label") or sec_name
+            t_mf_id = str(m_t_det.get("customfield_id") or m_t_det.get("field_id", ""))
+            c_t_cid = field_id_map.get(t_mf_id)
 
-            existing_c_tsec = child_sec_by_name.get((t_lbl_l, "table")) or child_existing_tables.get(t_lbl_l)
-            c_sec_id = existing_c_tsec.get("section_id") if existing_c_tsec else None
-            c_t_cid = None
-            if existing_c_tsec:
-                c_tdet = existing_c_tsec.get("table_details", {})
-                c_t_cid = str(c_tdet.get("customfield_id") or c_tdet.get("field_id", ""))
-
-            m_tf_list = m_t_det.get("table_fields", [])
             table_col_names = []
             tf_payload_list = []
+            for tf in m_t_det.get("table_fields", []):
+                tf_mf_id = str(tf.get("customfield_id") or tf.get("field_id", ""))
+                tf_lbl = tf.get("label") or tf.get("field_name_formatted")
+                tf_fname = tf.get("field_name") or tf.get("api_name")
+                c_tf_id = field_id_map.get(tf_mf_id)
 
-            for tf in m_tf_list:
-                tf_lbl = (tf.get("label") or tf.get("field_name_formatted") or tf.get("field_name", "")).strip()
-                tf_dt = tf.get("data_type", "string")
-                table_col_names.append({"name": tf_lbl})
+                if not c_tf_id:
+                    matched_tf = child_field_by_label.get((tf_lbl or "").strip().lower()) or child_field_by_name.get((tf_fname or "").strip().lower())
+                    if matched_tf:
+                        c_tf_id = str(matched_tf.get("customfield_id") or matched_tf.get("field_id", ""))
 
-                tf_item = {
-                    "is_mandatory": tf.get("is_mandatory", False),
-                    "show_on_portal": False,
-                    "is_basecurrency_amount": tf.get("is_basecurrency_amount", True),
-                    "data_type": tf_dt,
-                    "pii_type": tf.get("pii_type", "non_pii"),
-                    "entity": child_entity,
-                    "is_unique": tf.get("is_unique", False),
-                    "label": tf_lbl,
-                    "external_fields": [None],
-                    "show_on_pdf": tf.get("show_on_pdf", True)
-                }
+                if c_tf_id:
+                    tf_item = {
+                        "customfield_id": c_tf_id,
+                        "label": tf_lbl,
+                        "data_type": tf.get("data_type", "string"),
+                        "is_mandatory": tf.get("is_mandatory", False),
+                        "show_on_pdf": tf.get("show_on_pdf", True)
+                    }
+                    if tf.get("help_text"):
+                        tf_item["help_text"] = tf["help_text"]
+                    if tf.get("data_type") in ("dropdown", "multiselect") and tf.get("customfield_values"):
+                        tf_item["customfield_values"] = tf["customfield_values"]
 
-                c_tf_match = child_field_by_label.get(tf_lbl.lower()) or child_field_by_name.get((tf.get("field_name") or "").lower())
-                if c_tf_match and c_tf_match.get("customfield_id"):
-                    tf_item["customfield_id"] = str(c_tf_match.get("customfield_id"))
-
-                tf_payload_list.append(tf_item)
+                    tf_payload_list.append(tf_item)
+                    table_col_names.append({"name": tf_fname or tf_lbl})
 
             table_sec = {
-                "name": t_lbl,
-                "can_show_section_name": False,
-                "section_spacing_type": "none",
-                "columns": [table_col_names, []],
+                "name": sec_name,
+                "can_show_section_name": m_sec.get("can_show_section_name", True),
                 "type": "table",
-                "is_mandatory": False
+                "is_mandatory": m_sec.get("is_mandatory", False),
+                "table_details": {
+                    "table_columns": table_col_names,
+                    "reorder_rows": m_t_det.get("reorder_rows", True)
+                }
             }
-            if c_sec_id:
-                table_sec["section_id"] = c_sec_id
+            if c_t_cid:
+                table_sec["customfield_id"] = c_t_cid
+
+            matched_c_sec = child_sec_by_name.get((sec_name_l, "table"))
+            if matched_c_sec:
+                table_sec["section_id"] = matched_c_sec.get("section_id")
+
             new_sections.append(table_sec)
 
             upd_table_item = {
@@ -654,16 +690,11 @@ def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict
                 "label": t_lbl,
                 "is_mandatory": m_t_det.get("is_mandatory", False),
                 "show_on_pdf": m_t_det.get("show_on_pdf", True),
-                "show_on_portal": False,
-                "edit_on_portal": False,
                 "data_type": "table",
                 "entity": child_entity,
                 "table_details": {
                     "table_fields": tf_payload_list,
-                    "aggregate_fields": [],
                     "table_fields_reorder": [t["name"] for t in table_col_names],
-                    "aggregate_fields_reorder": [],
-                    "delete_fields": [],
                     "reorder_rows": m_t_det.get("reorder_rows", True)
                 }
             }
@@ -675,235 +706,129 @@ def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict
         clean_sec = {
             "name": sec_name,
             "can_show_section_name": m_sec.get("can_show_section_name", True),
-            "section_spacing_type": m_sec.get("section_spacing_type", "none"),
             "type": "section",
             "is_mandatory": m_sec.get("is_mandatory", False)
         }
-
         matched_c_sec = child_sec_by_name.get((sec_name_l, "section"))
         if matched_c_sec:
             clean_sec["section_id"] = matched_c_sec.get("section_id")
 
-        new_columns = []
-        for c_idx, m_col in enumerate(m_sec.get("columns", [])):
+        new_cols = []
+        for col in m_sec.get("columns", []):
             new_col = []
-            if isinstance(m_col, list):
-                for m_field in m_col:
+            if isinstance(col, list):
+                for m_field in col:
                     if isinstance(m_field, dict):
                         m_id = str(m_field.get("customfield_id") or m_field.get("field_id", ""))
-                        fname = (m_field.get("field_name") or m_field.get("api_name") or "").strip().lower()
-                        lbl = (m_field.get("label") or m_field.get("field_name_formatted") or "").strip().lower()
-
                         target_cid = field_id_map.get(m_id)
-                        c_field_obj = None
-
-                        if target_cid and target_cid in child_field_by_id:
-                            c_field_obj = child_field_by_id[target_cid]
-                        elif fname in child_field_by_name:
-                            c_field_obj = child_field_by_name[fname]
-                        elif lbl in child_field_by_label:
-                            c_field_obj = child_field_by_label[lbl]
-
-                        if c_field_obj:
-                            c_id_val = str(c_field_obj.get("field_id") or c_field_obj.get("customfield_id", ""))
-                            if c_id_val:
-                                new_col.append({"field_id": c_id_val})
-
-                            if (c_field_obj.get("field_name") or "").strip().lower() == "record_name":
+                        if target_cid:
+                            new_col.append({"field_id": target_cid})
+                            if (child_field_by_id.get(target_cid, {}).get("field_name") or "").lower() == "record_name":
                                 record_name_placed = True
-
-            new_columns.append(new_col)
+            new_cols.append(new_col)
 
         if s_idx == 0 and not record_name_placed and child_default_field:
-            c_id_val = str(child_default_field.get("field_id") or child_default_field.get("customfield_id", ""))
-            if c_id_val:
-                if not new_columns:
-                    new_columns = [[], []]
-                elif len(new_columns) == 1:
-                    new_columns.append([])
-                new_columns[0].insert(0, {"field_id": c_id_val})
-                record_name_placed = True
+            if not new_cols: new_cols = [[], []]
+            new_cols[0].insert(0, {"field_id": str(child_default_field.get("customfield_id") or child_default_field.get("field_id", ""))})
+            record_name_placed = True
 
-        while len(new_columns) < 2:
-            new_columns.append([])
-
-        clean_sec["columns"] = new_columns
+        while len(new_cols) < 2: new_cols.append([])
+        clean_sec["columns"] = new_cols
         new_sections.append(clean_sec)
 
-    clean_payload = {
-        "name": child_layout.get("name") or "Standard",
-        "entity": child_entity,
-        "sections": new_sections,
-        "is_draft": False
-    }
-    if update_fields:
-        clean_payload["update_fields"] = update_fields
+    payload = {"name": child_layout.get("name") or "Standard", "entity": child_entity, "sections": new_sections}
+    if update_fields: payload["update_fields"] = update_fields
 
-    print(f"  [Layout] Syncing layout sections & positioning for entity '{child_entity}'...")
-    put_url = f"{endpoints['layouts']}/{child_layout_id}"
-    res = requests.put(put_url, headers=headers_c, params=params_c, json=clean_payload, verify=False)
-
-    if res.status_code == 200 and res.json().get("code") == 0:
-        print(f"  [Layout] Successfully updated layout for '{child_entity}'.")
-    else:
-        print(f"  [Layout Note] {res.text}")
+    requests.put(f"{endpoints['layouts']}/{child_layout_id}", headers=headers_c, params=params_c, json=payload, verify=False)
 
 
 def prompt_user_configuration() -> tuple:
-    """Prompts the user interactively for service, domain, Master Org and N Child Orgs."""
     print("==================================================")
     print("    ZOHO METADATA REPLICATION ENGINE (INTERACTIVE)")
     print("==================================================")
-
-    # 1. Service & Domain
     srv_input = input("Enter Service [erp / books] (default: erp): ").strip().lower()
     service = srv_input if srv_input in ("books", "erp") else "erp"
-
     dom_input = input("Enter Domain (default: localzoho.com): ").strip()
     domain = dom_input if dom_input else "localzoho.com"
-
-    # 2. Master Org Configuration
     print("\n--------------------------------------------------")
     print(" [1] MASTER ORG CREDENTIALS")
     print("--------------------------------------------------")
     m_org_id = input("Enter Master Org ID: ").strip()
-    while not m_org_id:
-        m_org_id = input("Master Org ID is required. Please enter Master Org ID: ").strip()
-
     m_cookie = input("Enter Master Cookie: ").strip()
-    while not m_cookie:
-        m_cookie = input("Master Cookie is required. Please enter Master Cookie: ").strip()
-
-    m_csrf = input("Enter Master CSRF Token (or press Enter to parse from cookie): ").strip()
-
-    master_config = {
-        "org_id": m_org_id,
-        "cookie": m_cookie,
-        "csrf_token": m_csrf
-    }
-
-    # 3. Number of Children
+    m_csrf = input("Enter Master CSRF Token: ").strip()
+    master_config = {"org_id": m_org_id, "cookie": m_cookie, "csrf_token": m_csrf}
     print("\n--------------------------------------------------")
     print(" [2] TARGET CHILD ORGS")
     print("--------------------------------------------------")
-    while True:
-        try:
-            n_val = input("Enter number of children to replicate (N): ").strip()
-            n_children = int(n_val)
-            if n_children > 0:
-                break
-            print("Please enter a number greater than 0.")
-        except ValueError:
-            print("Invalid input. Please enter a valid integer.")
-
+    n_children = int(input("Enter number of children to replicate (N): ") or 1)
     children_configs = []
     for i in range(1, n_children + 1):
-        print(f"\n--- [Child Org {i} of {n_children}] ---")
         c_org = input(f"Enter Child {i} Org ID: ").strip()
-        while not c_org:
-            c_org = input(f"Child {i} Org ID is required. Enter Org ID: ").strip()
-
-        c_cookie = input(f"Enter Child {i} Cookie (press Enter to reuse Master Cookie): ").strip()
-        if not c_cookie:
-            c_cookie = m_cookie
-
-        c_csrf = input(f"Enter Child {i} CSRF Token (press Enter to reuse Master CSRF / parse from cookie): ").strip()
-        if not c_csrf:
-            c_csrf = m_csrf
-
-        children_configs.append({
-            "org_id": c_org,
-            "cookie": c_cookie,
-            "csrf_token": c_csrf
-        })
-
+        c_cookie = input(f"Enter Child {i} Cookie: ").strip() or m_cookie
+        c_csrf = input(f"Enter Child {i} CSRF Token: ").strip() or m_csrf
+        children_configs.append({"org_id": c_org, "cookie": c_cookie, "csrf_token": c_csrf})
     return service, domain, master_config, children_configs
 
 
 def run_replication():
-    # Gather interactive runtime configuration
     service, domain, master_config, children_configs = prompt_user_configuration()
-
     base_api_url = f"https://{service}.{domain}/api/v3"
     endpoints = {
         "modules": f"{base_api_url}/settings/modules",
         "fields": f"{base_api_url}/settings/fields",
         "layouts": f"{base_api_url}/settings/layouts",
     }
-
-    print(f"\n=== Starting Universal Replication (Service: {service.upper()}, Domain: {domain}) ===")
-    print("1. Preparing Master Session Headers...")
     headers_m = get_auth_headers(master_config, service=service)
-
-    # Discover Master Custom Modules
-    print(f"\n2. Discovering Custom Modules from Master Org ({master_config['org_id']})...")
     custom_modules = get_master_custom_modules(headers_m, master_config["org_id"], endpoints)
-    print(f"Found {len(custom_modules)} custom module(s) in Master Org.")
 
-    # Loop through each target Child Org
-    total_children = len(children_configs)
     for idx, child_config in enumerate(children_configs, start=1):
         child_org_id = child_config["org_id"]
         print("\n" + "=" * 60)
-        print(f" REPLICATING TO CHILD ORG {child_org_id} ({idx}/{total_children})")
+        print(f" REPLICATING TO CHILD ORG {child_org_id} ({idx}/{len(children_configs)})")
         print("=" * 60)
-
         headers_c = get_auth_headers(child_config, service=service)
 
-        # ----------------------------------------------------
-        # PHASE A: DYNAMIC CUSTOM MODULES (cm_*)
-        # ----------------------------------------------------
+        print("\n>>> Phase 1: Ensuring all custom module shells exist in Child Org...")
+        child_module_map = {}
         for module in custom_modules:
-            master_module_name = module.get("module_name")
             master_api_name = module.get("api_name")
-            print(f"\n>>> [Custom Module] {master_module_name} ({master_api_name})")
+            child_mid, child_api_name = ensure_child_module(module, headers_c, child_org_id, endpoints)
+            child_module_map[master_api_name] = (child_mid, child_api_name)
 
-            # 1. Ensure Module Shell Exists
-            child_module_id, child_api_name = ensure_child_module(module, headers_c, child_org_id, endpoints)
-
-            # 2. Extract Master Layout Metadata
+        print("\n>>> Phase 2: Synchronizing custom fields for all custom modules...")
+        field_maps = {}
+        layout_metas = {}
+        for module in custom_modules:
+            master_api_name = module.get("api_name")
+            _, child_api_name = child_module_map.get(master_api_name, (None, master_api_name))
             layout_meta = fetch_master_layout_meta(master_api_name, headers_m, master_config["org_id"], endpoints)
-
-            # 3. Synchronize Fields & Build ID Mapping
+            layout_metas[master_api_name] = layout_meta
             field_map, _ = sync_fields_and_build_map(master_api_name, child_api_name, headers_m, headers_c, master_config["org_id"], child_org_id, layout_meta, endpoints, is_custom_module=True)
+            field_maps[master_api_name] = field_map
+            time.sleep(0.3)
 
-            # 4. Reconstruct & Synchronize Layout
-            remap_and_sync_layout(master_api_name, child_api_name, headers_m, headers_c, master_config["org_id"], child_org_id, field_map, layout_meta.get("raw_layout", {}), endpoints)
-
-            time.sleep(0.4)
-
-        # ----------------------------------------------------
-        # PHASE B: STANDARD DEFAULT MODULES
-        # ----------------------------------------------------
-        print("\n>>> Processing Standard Default Modules & Line Items...")
+        print("\n>>> Phase 3: Processing Standard Default Modules & Line Items...")
         for sm in STANDARD_MODULES:
-            sm_name = sm["name"]
             sm_entity = sm["entity"]
-            line_item_ent = sm.get("line_item_entity")
-
-            print(f"\n--- [Standard Module] {sm_name} ({sm_entity}) ---")
-
-            # 1. Extract Master Layout Metadata (if available)
             layout_meta = fetch_master_layout_meta(sm_entity, headers_m, master_config["org_id"], endpoints)
-
-            # 2. Synchronize Header Custom Fields
             field_map, _ = sync_fields_and_build_map(sm_entity, sm_entity, headers_m, headers_c, master_config["org_id"], child_org_id, layout_meta, endpoints, is_custom_module=False)
-
-            # 3. Synchronize Line-Item Custom Fields (if entity has line items)
-            if line_item_ent:
-                sync_fields_and_build_map(line_item_ent, line_item_ent, headers_m, headers_c, master_config["org_id"], child_org_id, layout_meta, endpoints, is_custom_module=False)
-
-            # 4. Synchronize Layout (if layouts are supported on this standard module)
+            if sm.get("line_item_entity"):
+                sync_fields_and_build_map(sm["line_item_entity"], sm["line_item_entity"], headers_m, headers_c, master_config["org_id"], child_org_id, layout_meta, endpoints, is_custom_module=False)
             if layout_meta.get("raw_layout"):
                 remap_and_sync_layout(sm_entity, sm_entity, headers_m, headers_c, master_config["org_id"], child_org_id, field_map, layout_meta.get("raw_layout", {}), endpoints)
+            time.sleep(0.15)
 
+        print("\n>>> Phase 4: Synchronizing layouts for all custom modules...")
+        for module in custom_modules:
+            master_api_name = module.get("api_name")
+            _, child_api_name = child_module_map.get(master_api_name, (None, master_api_name))
+            layout_meta = layout_metas.get(master_api_name, {})
+            field_map = field_maps.get(master_api_name, {})
+            if layout_meta.get("raw_layout"):
+                remap_and_sync_layout(master_api_name, child_api_name, headers_m, headers_c, master_config["org_id"], child_org_id, field_map, layout_meta.get("raw_layout", {}), endpoints)
             time.sleep(0.2)
 
         print(f"\n[✓] Finished replication for Child Org {child_org_id}.")
-
-    print("\n==================================================")
-    print(f" ALL {total_children} CHILD ORG(S) REPLICATED SUCCESSFULLY!")
-    print("==================================================")
 
 
 if __name__ == "__main__":

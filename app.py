@@ -388,11 +388,57 @@ def build_strict_create_payload(field_dict: dict, child_entity: str, layout_meta
             if field_dict.get(k): payload[k] = field_dict[k]; break
     elif dt in ("attachment", "image"):
         payload["show_on_pdf"] = False
-    elif dt in ("decimal", "percent"):
+    elif dt in ("decimal", "amount", "percent", "currency"):
         prec = field_dict.get("decimal_places") or field_dict.get("decimal_precision") or f_meta.get("field_preferences", {}).get("decimal_precision")
         if prec is not None: payload["decimal_places"] = prec
     elif dt in ("check_box", "boolean"):
         if "default_value" in field_dict: payload["default_value"] = field_dict["default_value"]
+    elif dt == "lookup":
+        parent_ent = (field_dict.get("parent_entity") or 
+                      field_dict.get("relation_entity") or 
+                      field_dict.get("rel_entity") or 
+                      field_dict.get("rel_module") or 
+                      field_dict.get("lookup_entity") or 
+                      field_dict.get("target_entity") or 
+                      field_dict.get("lookup_module") or 
+                      f_meta.get("parent_entity") or 
+                      f_meta.get("relation_entity") or 
+                      f_meta.get("rel_entity") or 
+                      f_meta.get("rel_module") or 
+                      f_meta.get("lookup_entity") or 
+                      field_dict.get("field_preferences", {}).get("parent_entity") or 
+                      field_dict.get("field_preferences", {}).get("rel_entity"))
+
+        rel_list = (field_dict.get("related_list_name") or 
+                    field_dict.get("relation_list_name") or 
+                    field_dict.get("related_list_label") or 
+                    f_meta.get("related_list_name") or 
+                    f_meta.get("relation_list_name") or 
+                    f_meta.get("related_list_label") or 
+                    field_dict.get("field_preferences", {}).get("related_list_name") or 
+                    field_dict.get("field_preferences", {}).get("relation_list_name"))
+
+        if not rel_list:
+            rel_list = f"{str(lbl)} Details" if lbl else "Related Records"
+
+        if parent_ent:
+            p_ent = str(parent_ent).strip().lower()
+            if p_ent in ("customer", "customers", "client"): p_ent = "customer"
+            elif p_ent in ("vendor", "vendors", "supplier", "suppliers"): p_ent = "vendor"
+            elif p_ent in ("salesorder", "salesorders", "sales_order", "sales_orders"): p_ent = "salesorder"
+            elif p_ent in ("purchaseorder", "purchaseorders", "purchase_order", "purchase_orders"): p_ent = "purchaseorder"
+            elif p_ent in ("warehouse", "warehouses"): p_ent = "warehouse"
+            elif p_ent in ("user", "users", "staff", "employee"): p_ent = "users"
+            payload["parent_entity"] = p_ent
+            payload["relation_entity"] = p_ent
+
+        if rel_list:
+            payload["related_list_name"] = str(rel_list).strip()
+            payload["relation_list_name"] = str(rel_list).strip()
+
+        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
+        elif f_meta.get("lookup_type") is not None: payload["lookup_type"] = f_meta["lookup_type"]
+        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     return payload
 
@@ -426,6 +472,17 @@ def build_strict_update_payload(field_dict: dict, child_entity: str, layout_meta
         payload["autonumber_prefix"] = str(prefix)
         payload["autonumber_start"] = str(start)
         payload["autonumber_suffix"] = str(suffix)
+    elif dt == "lookup":
+        parent_ent = field_dict.get("parent_entity") or field_dict.get("relation_entity") or f_meta.get("parent_entity")
+        rel_list = field_dict.get("related_list_name") or field_dict.get("relation_list_name") or f_meta.get("related_list_name")
+        if parent_ent:
+            payload["parent_entity"] = str(parent_ent).strip().lower()
+            payload["relation_entity"] = str(parent_ent).strip().lower()
+        if rel_list:
+            payload["related_list_name"] = str(rel_list).strip()
+            payload["relation_list_name"] = str(rel_list).strip()
+        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
+        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     for k in ["customfield_values", "values", "options"]:
         if field_dict.get(k): payload[k] = field_dict[k]; break
@@ -516,6 +573,9 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                     min_payload["customfield_values"] = clean_crt["customfield_values"]
                 if data_type == "autonumber":
                     for k in ["autonumber_prefix", "autonumber_start", "autonumber_suffix"]:
+                        if clean_crt.get(k): min_payload[k] = clean_crt[k]
+                if data_type == "lookup":
+                    for k in ["parent_entity", "relation_entity", "related_list_name", "relation_list_name", "lookup_type", "relation_type"]:
                         if clean_crt.get(k): min_payload[k] = clean_crt[k]
 
                 retry_res = HTTP_SESSION.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_payload, verify=False, timeout=8)
@@ -859,35 +919,81 @@ def replication_worker(config: dict):
             log_message(f"--- Syncing Child Org {child_org} on {child_domain} ({c_idx}/{len(children)}) ---", "action")
             headers_c = get_auth_headers(c_cookie, c_csrf, service=service)
 
-            # Custom Modules
+            # PHASE 1: Ensure ALL Custom Modules exist in Child Org FIRST
+            # This guarantees lookup fields can resolve target modules without 120128 errors.
+            child_module_map = {}
             for cm in custom_modules:
                 cm_name = cm.get("module_name")
                 cm_api = cm.get("api_name")
                 child_mid, child_api = ensure_child_module(cm, headers_c, child_org, endpoints_c)
+                child_module_map[cm_api] = (child_mid, child_api)
+
+            # PHASE 2: Sync Fields for all Custom Modules
+            field_maps = {}
+            layout_metas = {}
+            for cm in custom_modules:
+                cm_name = cm.get("module_name")
+                cm_api = cm.get("api_name")
+                child_mid, child_api = child_module_map.get(cm_api, (None, cm_api))
+
                 layout_meta = fetch_master_layout_meta(cm_api, headers_m, master_org, endpoints_m)
-                field_map, _ = sync_fields_and_build_map(cm_api, child_api, headers_m, headers_c, master_org, child_org, layout_meta, endpoints_m, endpoints_c, is_custom_module=True)
-                remap_and_sync_layout(cm_api, child_api, headers_m, headers_c, master_org, child_org, field_map, layout_meta.get("raw_layout", {}), endpoints_c)
+                layout_metas[cm_api] = layout_meta
+
+                field_map, _ = sync_fields_and_build_map(
+                    cm_api, child_api, headers_m, headers_c, master_org, child_org,
+                    layout_meta, endpoints_m, endpoints_c, is_custom_module=True
+                )
+                field_maps[cm_api] = field_map
 
                 current_step += 1
                 with job_lock:
                     job_state["progress"] = int((current_step / total_steps) * 100)
                     job_state["status_text"] = f"Syncing {cm_name} -> {child_org}"
-                time.sleep(0.2)
+                time.sleep(0.15)
 
-            # Standard Modules
+            # PHASE 3: Sync Standard Modules
             for sm in std_modules_to_sync:
                 sm_name = sm["name"]
                 sm_entity = sm["entity"]
                 line_item_ent = sm.get("line_item_entity")
 
                 layout_meta = fetch_master_layout_meta(sm_entity, headers_m, master_org, endpoints_m)
-                field_map, _ = sync_fields_and_build_map(sm_entity, sm_entity, headers_m, headers_c, master_org, child_org, layout_meta, endpoints_m, endpoints_c, is_custom_module=False)
+                field_map, _ = sync_fields_and_build_map(
+                    sm_entity, sm_entity, headers_m, headers_c, master_org, child_org,
+                    layout_meta, endpoints_m, endpoints_c, is_custom_module=False
+                )
 
                 if line_item_ent:
-                    sync_fields_and_build_map(line_item_ent, line_item_ent, headers_m, headers_c, master_org, child_org, layout_meta, endpoints_m, endpoints_c, is_custom_module=False)
+                    sync_fields_and_build_map(
+                        line_item_ent, line_item_ent, headers_m, headers_c, master_org, child_org,
+                        layout_meta, endpoints_m, endpoints_c, is_custom_module=False
+                    )
 
                 if layout_meta.get("raw_layout"):
-                    remap_and_sync_layout(sm_entity, sm_entity, headers_m, headers_c, master_org, child_org, field_map, layout_meta.get("raw_layout", {}), endpoints_c)
+                    remap_and_sync_layout(
+                        sm_entity, sm_entity, headers_m, headers_c, master_org, child_org,
+                        field_map, layout_meta.get("raw_layout", {}), endpoints_c
+                    )
+
+                current_step += 1
+                with job_lock:
+                    job_state["progress"] = int((current_step / total_steps) * 100)
+                    job_state["status_text"] = f"Syncing {sm_name} -> {child_org}"
+                time.sleep(0.1)
+
+            # PHASE 4: Sync Layouts for all Custom Modules
+            for cm in custom_modules:
+                cm_name = cm.get("module_name")
+                cm_api = cm.get("api_name")
+                child_mid, child_api = child_module_map.get(cm_api, (None, cm_api))
+                layout_meta = layout_metas.get(cm_api, {})
+                field_map = field_maps.get(cm_api, {})
+
+                if layout_meta.get("raw_layout"):
+                    remap_and_sync_layout(
+                        cm_api, child_api, headers_m, headers_c, master_org, child_org,
+                        field_map, layout_meta.get("raw_layout", {}), endpoints_c
+                    )
 
                 current_step += 1
                 with job_lock:
