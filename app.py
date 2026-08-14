@@ -8,10 +8,16 @@ import threading
 import time
 import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
+from socketserver import ThreadingMixIn
 import requests
 import urllib3
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+# Ensure local requests do not route through environment proxy
+os.environ["NO_PROXY"] = "*"
+HTTP_SESSION = requests.Session()
+HTTP_SESSION.trust_env = False
 
 def load_env():
     env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
@@ -157,12 +163,102 @@ def get_auth_headers(cookie: str, csrf_token: str, service: str = "") -> dict:
 
 def get_master_custom_modules(headers_m: dict, org_id: str, endpoints_m: dict) -> list:
     params = {"organization_id": org_id}
-    resp = requests.get(endpoints_m["modules"], headers=headers_m, params=params, verify=False)
+    resp = HTTP_SESSION.get(endpoints_m["modules"], headers=headers_m, params=params, verify=False, timeout=5)
     if resp.status_code != 200:
         log_message(f"Status {resp.status_code} discovering modules: {resp.text[:120]}", "warning")
         return []
     data = resp.json()
     return data.get("modules") or data.get("custom_modules") or []
+
+
+def get_custom_fields_for_entity(endpoints: dict, headers: dict, params: dict, entity: str, is_custom_module: bool = False) -> list:
+    p = dict(params)
+    p["entity"] = entity
+    try:
+        resp = HTTP_SESSION.get(endpoints["fields"], headers=headers, params=p, verify=False, timeout=4)
+        if resp.status_code != 200:
+            return []
+        data = resp.json()
+        fields = data.get("customfields") or data.get("fields") or []
+        custom_only = []
+        for f in fields:
+            is_cf = f.get("is_custom_field", False)
+            fname = (f.get("field_name") or f.get("api_name") or "").strip().lower()
+            if is_custom_module:
+                if fname == "record_name" and not is_cf:
+                    continue
+                custom_only.append(f)
+            else:
+                if is_cf or fname.startswith("cf_") or f.get("customfield_id"):
+                    custom_only.append(f)
+        return custom_only
+    except Exception:
+        return []
+
+
+def discover_master_modules_summary(service: str, domain: str, master_org: str, master_cookie: str, master_csrf: str) -> dict:
+    master_base_url = f"https://{service}.{domain}/api/v3"
+    endpoints_m = {
+        "modules": f"{master_base_url}/settings/modules",
+        "fields": f"{master_base_url}/settings/fields",
+        "layouts": f"{master_base_url}/settings/layouts",
+    }
+    headers_m = get_auth_headers(master_cookie, master_csrf, service=service)
+    params_m = {"organization_id": master_org}
+
+    # 1. Fetch Custom Modules
+    custom_mods_raw = get_master_custom_modules(headers_m, master_org, endpoints_m)
+    custom_modules_list = []
+    for cm in custom_mods_raw:
+        cm_api = cm.get("api_name")
+        cm_name = cm.get("module_name") or cm.get("singular_name") or cm_api
+        flds = get_custom_fields_for_entity(endpoints_m, headers_m, params_m, cm_api, is_custom_module=True)
+        custom_modules_list.append({
+            "name": cm_name,
+            "api_name": cm_api,
+            "module_id": str(cm.get("module_id") or ""),
+            "is_custom": True,
+            "custom_fields_count": len(flds)
+        })
+
+    # 2. Probe Standard Modules concurrently
+    from concurrent.futures import ThreadPoolExecutor
+
+    def probe_std(sm):
+        ent = sm["entity"]
+        try:
+            flds = get_custom_fields_for_entity(endpoints_m, headers_m, params_m, ent, is_custom_module=False)
+            line_item_ent = sm.get("line_item_entity")
+            line_flds = []
+            if line_item_ent:
+                line_flds = get_custom_fields_for_entity(endpoints_m, headers_m, params_m, line_item_ent, is_custom_module=False)
+            total_cf = len(flds) + len(line_flds)
+            return {
+                "name": sm["name"],
+                "entity": ent,
+                "line_item_entity": line_item_ent,
+                "is_custom": False,
+                "custom_fields_count": total_cf,
+                "header_fields_count": len(flds),
+                "line_fields_count": len(line_flds)
+            }
+        except Exception:
+            return {
+                "name": sm["name"],
+                "entity": ent,
+                "line_item_entity": sm.get("line_item_entity"),
+                "is_custom": False,
+                "custom_fields_count": 0
+            }
+
+    with ThreadPoolExecutor(max_workers=10) as executor:
+        standard_modules_list = list(executor.map(probe_std, STANDARD_MODULES))
+
+    return {
+        "status": "success",
+        "custom_modules": custom_modules_list,
+        "standard_modules": standard_modules_list
+    }
 
 
 def ensure_child_module(master_module: dict, headers_c: dict, child_org_id: str, endpoints_c: dict) -> tuple:
@@ -171,7 +267,7 @@ def ensure_child_module(master_module: dict, headers_c: dict, child_org_id: str,
     master_name = (master_module.get("module_name") or "").strip().lower()
     master_plural = (master_module.get("plural_name") or "").strip().lower()
 
-    resp = requests.get(endpoints_c["modules"], headers=headers_c, params=params, verify=False)
+    resp = HTTP_SESSION.get(endpoints_c["modules"], headers=headers_c, params=params, verify=False, timeout=6)
     if resp.status_code == 200:
         existing = resp.json().get("modules") or resp.json().get("custom_modules") or []
         for cm in existing:
@@ -195,10 +291,10 @@ def ensure_child_module(master_module: dict, headers_c: dict, child_org_id: str,
         clean_module["description"] = master_module.get("description").strip()
 
     log_message(f"Creating module '{singular_name}' in Child Org {child_org_id}...", "action")
-    create_resp = requests.post(endpoints_c["modules"], headers=headers_c, params=params, json=clean_module, verify=False)
+    create_resp = HTTP_SESSION.post(endpoints_c["modules"], headers=headers_c, params=params, json=clean_module, verify=False, timeout=8)
     if create_resp.status_code not in (200, 201) or create_resp.json().get("code") != 0:
         clean_module["module_name"] = singular_name.rstrip("s")
-        create_resp = requests.post(endpoints_c["modules"], headers=headers_c, params=params, json=clean_module, verify=False)
+        create_resp = HTTP_SESSION.post(endpoints_c["modules"], headers=headers_c, params=params, json=clean_module, verify=False, timeout=8)
 
     if create_resp.status_code not in (200, 201) or create_resp.json().get("code") != 0:
         raise Exception(f"Failed to create module '{singular_name}': {create_resp.text}")
@@ -215,12 +311,12 @@ def fetch_master_layout_meta(master_entity: str, headers_m: dict, master_org_id:
     params = {"organization_id": master_org_id, "entity": master_entity}
     meta = {"fields": {}, "table_sections": [], "raw_layout": {}}
 
-    resp = requests.get(endpoints_m["layouts"], headers=headers_m, params=params, verify=False)
+    resp = HTTP_SESSION.get(endpoints_m["layouts"], headers=headers_m, params=params, verify=False, timeout=6)
     if resp.status_code != 200 or not resp.json().get("layouts"):
         return meta
 
     layout_id = resp.json()["layouts"][0].get("layout_id")
-    detail_resp = requests.get(f"{endpoints_m['layouts']}/{layout_id}", headers=headers_m, params=params, verify=False)
+    detail_resp = HTTP_SESSION.get(f"{endpoints_m['layouts']}/{layout_id}", headers=headers_m, params=params, verify=False, timeout=6)
     if detail_resp.status_code != 200:
         return meta
 
@@ -344,7 +440,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
     params_m = {"organization_id": master_org_id, "entity": master_entity}
     params_c = {"organization_id": child_org_id, "entity": child_entity}
 
-    m_resp = requests.get(endpoints_m["fields"], headers=headers_m, params=params_m, verify=False)
+    m_resp = HTTP_SESSION.get(endpoints_m["fields"], headers=headers_m, params=params_m, verify=False, timeout=6)
     if m_resp.status_code != 200:
         return field_id_map, table_id_map
 
@@ -365,7 +461,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
 
     log_message(f"Found {len(custom_only_fields)} custom field(s) for '{master_entity}'.", "info")
 
-    c_resp = requests.get(endpoints_c["fields"], headers=headers_c, params=params_c, verify=False)
+    c_resp = HTTP_SESSION.get(endpoints_c["fields"], headers=headers_c, params=params_c, verify=False, timeout=6)
     child_fields = (c_resp.json().get("customfields") or c_resp.json().get("fields") or []) if c_resp.status_code == 200 else []
 
     child_field_lookup = {}
@@ -395,7 +491,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
             clean_upd = build_strict_update_payload(m_field, child_entity, layout_meta)
 
             log_message(f"Updating field '{label}' in Child Org...", "info")
-            put_res = requests.put(put_url, headers=headers_c, params={"organization_id": child_org_id}, json=clean_upd, verify=False)
+            put_res = HTTP_SESSION.put(put_url, headers=headers_c, params={"organization_id": child_org_id}, json=clean_upd, verify=False, timeout=8)
             if put_res.status_code in (200, 201) and put_res.json().get("code") == 0:
                 with job_lock: job_state["stats"]["fields_updated"] += 1
         else:
@@ -404,7 +500,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
 
             log_message(f"Creating field '{label}' ({data_type}) in Child Org...", "action")
             clean_crt = build_strict_create_payload(m_field, child_entity, layout_meta)
-            post_res = requests.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=clean_crt, verify=False)
+            post_res = HTTP_SESSION.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=clean_crt, verify=False, timeout=8)
 
             if post_res.status_code in (200, 201) and post_res.json().get("code") == 0:
                 res_json = post_res.json()
@@ -422,7 +518,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                     for k in ["autonumber_prefix", "autonumber_start", "autonumber_suffix"]:
                         if clean_crt.get(k): min_payload[k] = clean_crt[k]
 
-                retry_res = requests.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_payload, verify=False)
+                retry_res = HTTP_SESSION.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_payload, verify=False, timeout=8)
                 if retry_res.status_code in (200, 201) and retry_res.json().get("code") == 0:
                     r_data = retry_res.json().get("data") or retry_res.json().get("customfield") or retry_res.json().get("field") or retry_res.json()
                     new_child_id = str(r_data.get("customfield_id") or r_data.get("field_id", ""))
@@ -437,10 +533,10 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
         t_details = t_sec.get("table_details", {})
         sub_entity = t_details.get("table_module_name")
         if sub_entity:
-            sub_m_resp = requests.get(endpoints_m["fields"], headers=headers_m, params={"organization_id": master_org_id, "entity": sub_entity}, verify=False)
+            sub_m_resp = HTTP_SESSION.get(endpoints_m["fields"], headers=headers_m, params={"organization_id": master_org_id, "entity": sub_entity}, verify=False, timeout=6)
             if sub_m_resp.status_code == 200:
                 sub_master_fields = sub_m_resp.json().get("fields") or sub_m_resp.json().get("customfields") or []
-                sub_c_resp = requests.get(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id, "entity": sub_entity}, verify=False)
+                sub_c_resp = HTTP_SESSION.get(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id, "entity": sub_entity}, verify=False, timeout=6)
                 sub_child_fields = (sub_c_resp.json().get("fields") or sub_c_resp.json().get("customfields") or []) if sub_c_resp.status_code == 200 else []
 
                 sub_lookup = {}
@@ -461,7 +557,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                         field_id_map[sm_id] = sc_id
                     else:
                         clean_sub_crt = build_strict_create_payload(smf, sub_entity, layout_meta)
-                        sub_post = requests.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=clean_sub_crt, verify=False)
+                        sub_post = HTTP_SESSION.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=clean_sub_crt, verify=False, timeout=8)
                         if sub_post.status_code in (200, 201) and sub_post.json().get("code") == 0:
                             s_res_data = sub_post.json().get("data") or sub_post.json().get("customfield") or sub_post.json().get("field") or sub_post.json()
                             s_new_id = str(s_res_data.get("customfield_id") or s_res_data.get("field_id", ""))
@@ -469,7 +565,7 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                             with job_lock: job_state["stats"]["fields_created"] += 1
                         else:
                             min_sub = {"label": str(s_label), "data_type": smf.get("data_type", "string"), "entity": sub_entity, "show_on_pdf": True}
-                            sub_retry = requests.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_sub, verify=False)
+                            sub_retry = HTTP_SESSION.post(endpoints_c["fields"], headers=headers_c, params={"organization_id": child_org_id}, json=min_sub, verify=False, timeout=8)
                             if sub_retry.status_code in (200, 201) and sub_retry.json().get("code") == 0:
                                 s_res_data = sub_retry.json().get("data") or sub_retry.json().get("customfield") or sub_retry.json().get("field") or sub_retry.json()
                                 s_new_id = str(s_res_data.get("customfield_id") or s_res_data.get("field_id", ""))
@@ -481,17 +577,17 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
 
 def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict, headers_c: dict, master_org_id: str, child_org_id: str, field_id_map: dict, master_layout: dict, endpoints_c: dict):
     params_c = {"organization_id": child_org_id, "entity": child_entity}
-    c_resp = requests.get(endpoints_c["layouts"], headers=headers_c, params=params_c, verify=False)
+    c_resp = HTTP_SESSION.get(endpoints_c["layouts"], headers=headers_c, params=params_c, verify=False, timeout=6)
     if c_resp.status_code != 200 or not c_resp.json().get("layouts"):
         return
     child_layout_id = c_resp.json()["layouts"][0].get("layout_id")
 
-    c_detail_resp = requests.get(f"{endpoints_c['layouts']}/{child_layout_id}", headers=headers_c, params=params_c, verify=False)
+    c_detail_resp = HTTP_SESSION.get(f"{endpoints_c['layouts']}/{child_layout_id}", headers=headers_c, params=params_c, verify=False, timeout=6)
     if c_detail_resp.status_code != 200:
         return
     child_layout = c_detail_resp.json().get("layout", {})
 
-    c_fields_resp = requests.get(endpoints_c["fields"], headers=headers_c, params=params_c, verify=False)
+    c_fields_resp = HTTP_SESSION.get(endpoints_c["fields"], headers=headers_c, params=params_c, verify=False, timeout=6)
     child_all_fields = (c_fields_resp.json().get("fields") or c_fields_resp.json().get("customfields") or []) if c_fields_resp.status_code == 200 else []
 
     child_field_by_id = {}
@@ -686,7 +782,7 @@ def remap_and_sync_layout(master_entity: str, child_entity: str, headers_m: dict
     if update_fields: clean_payload["update_fields"] = update_fields
 
     put_url = f"{endpoints_c['layouts']}/{child_layout_id}"
-    res = requests.put(put_url, headers=headers_c, params=params_c, json=clean_payload, verify=False)
+    res = HTTP_SESSION.put(put_url, headers=headers_c, params=params_c, json=clean_payload, verify=False, timeout=8)
     if res.status_code == 200 and res.json().get("code") == 0:
         with job_lock: job_state["stats"]["layouts_synced"] += 1
         log_message(f"Layout synced for '{child_entity}'.", "success")
@@ -730,10 +826,26 @@ def replication_worker(config: dict):
         log_message(f"Target: {service.upper()} | Master: {master_org} ({master_domain}) -> Children ({child_domain})", "info")
         headers_m = get_auth_headers(master_cookie, master_csrf, service=service)
 
-        custom_modules = get_master_custom_modules(headers_m, master_org, endpoints_m)
-        log_message(f"Discovered {len(custom_modules)} custom module(s).", "info")
+        custom_modules_all = get_master_custom_modules(headers_m, master_org, endpoints_m)
+        log_message(f"Discovered {len(custom_modules_all)} custom module(s) in Master.", "info")
 
-        total_steps = max(1, len(children) * (len(custom_modules) + len(STANDARD_MODULES)))
+        # Filter custom modules if selection is provided
+        selected_custom_apis = config.get("selected_custom_modules")
+        if selected_custom_apis is not None:
+            custom_modules = [cm for cm in custom_modules_all if cm.get("api_name") in selected_custom_apis]
+            log_message(f"Selected {len(custom_modules)} of {len(custom_modules_all)} custom module(s) for replication.", "info")
+        else:
+            custom_modules = custom_modules_all
+
+        # Filter standard modules if selection is provided
+        selected_std_entities = config.get("selected_standard_modules")
+        if selected_std_entities is not None:
+            std_modules_to_sync = [sm for sm in STANDARD_MODULES if sm.get("entity") in selected_std_entities]
+            log_message(f"Selected {len(std_modules_to_sync)} of {len(STANDARD_MODULES)} standard module(s) for replication.", "info")
+        else:
+            std_modules_to_sync = STANDARD_MODULES
+
+        total_steps = max(1, len(children) * (len(custom_modules) + len(std_modules_to_sync)))
         current_step = 0
 
         for c_idx, child in enumerate(children, start=1):
@@ -763,7 +875,7 @@ def replication_worker(config: dict):
                 time.sleep(0.2)
 
             # Standard Modules
-            for sm in STANDARD_MODULES:
+            for sm in std_modules_to_sync:
                 sm_name = sm["name"]
                 sm_entity = sm["entity"]
                 line_item_ent = sm.get("line_item_entity")
@@ -980,6 +1092,79 @@ HTML_PAGE = """<!DOCTYPE html>
       margin-bottom: 6px;
     }
 
+    .modules-list {
+      max-height: 220px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 6px;
+      background: #f8fafc;
+    }
+    .module-group-heading {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: #475569;
+      padding: 4px 6px;
+      margin-top: 6px;
+      background: #e2e8f0;
+      border-radius: 4px;
+    }
+    .module-group-heading:first-child {
+      margin-top: 0;
+    }
+    .module-item {
+      display: flex;
+      align-items: center;
+      padding: 5px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+      user-select: none;
+      transition: background 0.1s;
+      font-size: 12px;
+      gap: 8px;
+      border-bottom: 1px solid #f1f5f9;
+    }
+    .module-item:hover {
+      background: #f1f5f9;
+    }
+    .module-item input[type="checkbox"] {
+      cursor: pointer;
+      accent-color: #0f172a;
+    }
+    .module-name {
+      font-weight: 500;
+      color: #0f172a;
+      flex: 1;
+    }
+    .module-tag {
+      font-size: 10px;
+      padding: 1px 5px;
+      border-radius: 3px;
+      font-weight: 600;
+    }
+    .tag-custom {
+      background: #e0f2fe;
+      color: #0369a1;
+    }
+    .tag-std {
+      background: #f1f5f9;
+      color: #64748b;
+    }
+    .module-field-count {
+      font-size: 11px;
+      color: #64748b;
+    }
+    .tag-has-fields {
+      background: #dcfce7;
+      color: #15803d;
+      font-weight: 600;
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+
     /* Minimalist Scrollbars */
     ::-webkit-scrollbar {
       width: 6px;
@@ -1054,8 +1239,8 @@ HTML_PAGE = """<!DOCTYPE html>
       padding: 16px;
       display: flex;
       flex-direction: column;
-      height: 680px;
-      max-height: 680px;
+      height: 760px;
+      max-height: 760px;
       box-sizing: border-box;
     }
     .console-output {
@@ -1084,7 +1269,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="wrapper">
     <header>
       <div>
-        <h1>Zoho Multi-Org Replicator</h1>
+        <h1>Multi-Org Replicator</h1>
       </div>
       <div class="header-btns">
         <button class="btn btn-sm" onclick="loadTestConfig()" style="font-weight: 600; background: #f1f5f9; border-color: #94a3b8;">Test</button>
@@ -1116,7 +1301,7 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div class="form-group">
             <label class="form-label">Master Org ID</label>
-            <input type="text" class="input-text" id="master-org-id" placeholder="e.g. 128072965">
+            <input type="text" class="input-text" id="master-org-id" placeholder="e.g. 128072965" onchange="if(this.value.trim() && document.getElementById('master-cookie').value.trim()) fetchMasterModules(false)">
           </div>
           <div class="form-group">
             <label class="form-label">Master Domain</label>
@@ -1129,6 +1314,29 @@ HTML_PAGE = """<!DOCTYPE html>
           <div class="form-group" style="margin-bottom:0;">
             <label class="form-label">Master CSRF Token (Optional, auto-extracted)</label>
             <input type="text" class="input-text" id="master-csrf" placeholder="Leave empty to auto-extract from cookie">
+          </div>
+        </div>
+
+        <!-- Modules to Replicate -->
+        <div class="panel">
+          <div class="panel-title">
+            <span>Modules to Replicate</span>
+            <span class="badge" id="modules-selected-badge">0 selected</span>
+          </div>
+
+          <div style="display: flex; gap: 6px; margin-bottom: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap;">
+            <div style="display: flex; gap: 4px;">
+              <button type="button" class="btn btn-sm" onclick="fetchMasterModules(true)" id="btn-fetch-modules" style="font-weight:600;">Fetch Modules</button>
+              <button type="button" class="btn btn-sm" onclick="toggleAllModules(true)">Select All</button>
+              <button type="button" class="btn btn-sm" onclick="toggleAllModules(false)">Deselect All</button>
+            </div>
+            <input type="text" class="input-text" id="module-filter-input" placeholder="Search..." oninput="filterModulesList(this.value)" style="width: 100px; padding: 3px 6px; font-size: 11px;">
+          </div>
+
+          <div class="modules-list" id="modules-container">
+            <div id="modules-placeholder" style="color: #64748b; font-size: 12px; text-align: center; padding: 20px 8px;">
+              Click <b>Fetch Modules</b> or load config to inspect available modules in Master.
+            </div>
           </div>
         </div>
 
@@ -1215,6 +1423,7 @@ HTML_PAGE = """<!DOCTYPE html>
   <script>
     let currentService = "";
     let pollInterval = null;
+    let cachedDiscoveredModules = null;
 
     function setService(srv) {
       currentService = srv;
@@ -1275,6 +1484,162 @@ HTML_PAGE = """<!DOCTYPE html>
       }
     }
 
+    async function fetchMasterModules(showAlert = false) {
+      const masterOrgId = document.getElementById("master-org-id").value.trim();
+      const masterCookie = document.getElementById("master-cookie").value.trim();
+      const masterDomain = document.getElementById("master-domain").value.trim() || "localzoho.com";
+      const masterCsrf = document.getElementById("master-csrf").value.trim();
+      const service = currentService || "erp";
+
+      if (!masterOrgId || !masterCookie) {
+        if (showAlert) {
+          alert("Please enter Master Org ID and paste Master Session Cookie first.");
+        }
+        return;
+      }
+
+      const container = document.getElementById("modules-container");
+      const btn = document.getElementById("btn-fetch-modules");
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = "Fetching...";
+      }
+
+      container.innerHTML = `
+        <div style="color: #64748b; font-size: 12px; text-align: center; padding: 20px 8px;">
+          Scanning Master Org modules and custom fields...
+        </div>
+      `;
+
+      try {
+        const resp = await fetch("/api/discover-modules", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            service: service,
+            master_domain: masterDomain,
+            master_org_id: masterOrgId,
+            master_cookie: masterCookie,
+            master_csrf: masterCsrf
+          })
+        });
+
+        const data = await resp.json();
+        if (data.status === "success") {
+          cachedDiscoveredModules = data;
+          renderModulesList(data);
+        } else {
+          container.innerHTML = `
+            <div style="color: #ef4444; font-size: 12px; text-align: center; padding: 16px 8px;">
+              ${escapeHtml(data.message || "Failed to discover modules.")}
+            </div>
+          `;
+        }
+      } catch (err) {
+        container.innerHTML = `
+          <div style="color: #ef4444; font-size: 12px; text-align: center; padding: 16px 8px;">
+            Error connecting to server: ${escapeHtml(String(err))}
+          </div>
+        `;
+      } finally {
+        if (btn) {
+          btn.disabled = false;
+          btn.innerText = "Refresh";
+        }
+      }
+    }
+
+    function renderModulesList(data) {
+      const container = document.getElementById("modules-container");
+      const customMods = data.custom_modules || [];
+      const standardMods = data.standard_modules || [];
+
+      if (customMods.length === 0 && standardMods.length === 0) {
+        container.innerHTML = `<div style="color: #64748b; font-size: 12px; text-align: center; padding: 20px 8px;">No modules discovered in Master Org.</div>`;
+        updateSelectedModulesCount();
+        return;
+      }
+
+      let html = "";
+
+      // Custom Modules section
+      if (customMods.length > 0) {
+        html += `<div class="module-group-heading">Custom Modules (${customMods.length})</div>`;
+        customMods.forEach(cm => {
+          const name = cm.name || cm.api_name;
+          const api = cm.api_name || "";
+          const fCount = cm.custom_fields_count || 0;
+          html += `
+            <label class="module-item" data-name="${escapeHtml(name.toLowerCase())}" data-api="${escapeHtml(api.toLowerCase())}">
+              <input type="checkbox" class="mod-checkbox" data-type="custom" value="${escapeHtml(api)}" onchange="updateSelectedModulesCount()">
+              <span class="module-name">${escapeHtml(name)}</span>
+              <span class="module-tag tag-custom">Custom</span>
+              <span class="module-field-count ${fCount > 0 ? 'tag-has-fields' : ''}">${fCount} field${fCount === 1 ? '' : 's'}</span>
+            </label>
+          `;
+        });
+      }
+
+      // Standard Modules section
+      if (standardMods.length > 0) {
+        html += `<div class="module-group-heading">Standard Modules (${standardMods.length})</div>`;
+        standardMods.forEach(sm => {
+          const name = sm.name || sm.entity;
+          const ent = sm.entity || "";
+          const fCount = sm.custom_fields_count || 0;
+          html += `
+            <label class="module-item" data-name="${escapeHtml(name.toLowerCase())}" data-api="${escapeHtml(ent.toLowerCase())}">
+              <input type="checkbox" class="mod-checkbox" data-type="standard" value="${escapeHtml(ent)}" onchange="updateSelectedModulesCount()">
+              <span class="module-name">${escapeHtml(name)}</span>
+              <span class="module-tag tag-std">Standard</span>
+              <span class="module-field-count ${fCount > 0 ? 'tag-has-fields' : ''}">${fCount > 0 ? fCount + ' custom field' + (fCount === 1 ? '' : 's') : 'Default'}</span>
+            </label>
+          `;
+        });
+      }
+
+      container.innerHTML = html;
+      updateSelectedModulesCount();
+    }
+
+    function toggleAllModules(select) {
+      const cbs = document.querySelectorAll(".mod-checkbox");
+      cbs.forEach(cb => {
+        const item = cb.closest(".module-item");
+        if (!item || item.style.display !== "none") {
+          cb.checked = select;
+        }
+      });
+      updateSelectedModulesCount();
+    }
+
+    function updateSelectedModulesCount() {
+      const checked = document.querySelectorAll(".mod-checkbox:checked");
+      const badge = document.getElementById("modules-selected-badge");
+      if (badge) {
+        badge.innerText = `${checked.length} selected`;
+        if (checked.length > 0) {
+          badge.className = "badge badge-success";
+        } else {
+          badge.className = "badge";
+        }
+      }
+    }
+
+    function filterModulesList(query) {
+      const q = (query || "").trim().toLowerCase();
+      const items = document.querySelectorAll(".module-item");
+      items.forEach(item => {
+        const name = item.getAttribute("data-name") || "";
+        const api = item.getAttribute("data-api") || "";
+        if (!q || name.includes(q) || api.includes(q)) {
+          item.style.display = "flex";
+        } else {
+          item.style.display = "none";
+        }
+      });
+    }
+
     function addChildOrgRow(orgId = "") {
       const container = document.getElementById("child-orgs-container");
       const div = document.createElement("div");
@@ -1312,6 +1677,23 @@ HTML_PAGE = """<!DOCTYPE html>
         }
       });
 
+      // Gather selected modules if modules checklist is rendered
+      let selectedCustom = undefined;
+      let selectedStandard = undefined;
+      if (cachedDiscoveredModules !== null) {
+        selectedCustom = [];
+        selectedStandard = [];
+        const cbs = document.querySelectorAll(".mod-checkbox:checked");
+        cbs.forEach(cb => {
+          const t = cb.getAttribute("data-type");
+          if (t === "custom") {
+            selectedCustom.push(cb.value);
+          } else if (t === "standard") {
+            selectedStandard.push(cb.value);
+          }
+        });
+      }
+
       return {
         service: currentService,
         master_domain: masterDomain,
@@ -1321,7 +1703,9 @@ HTML_PAGE = """<!DOCTYPE html>
         master_csrf: masterCsrf,
         child_cookie: childCookie,
         child_csrf: childCsrf,
-        children: children
+        children: children,
+        selected_custom_modules: selectedCustom,
+        selected_standard_modules: selectedStandard
       };
     }
 
@@ -1332,6 +1716,16 @@ HTML_PAGE = """<!DOCTYPE html>
       if (!payload.master_org_id) { alert("Please enter the Master Org ID."); return; }
       if (!payload.master_cookie) { alert("Please paste the Master Session Cookie."); return; }
       if (payload.children.length === 0) { alert("Please add at least one Child Org ID."); return; }
+
+      // Validate module selection if modules were discovered
+      if (cachedDiscoveredModules !== null) {
+        const totalSelected = (payload.selected_custom_modules ? payload.selected_custom_modules.length : 0) + 
+                              (payload.selected_standard_modules ? payload.selected_standard_modules.length : 0);
+        if (totalSelected === 0) {
+          alert("Please select at least one module to replicate.");
+          return;
+        }
+      }
 
       document.getElementById("btn-start").disabled = true;
       document.getElementById("btn-start").innerText = "Running...";
@@ -1402,7 +1796,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     function escapeHtml(text) {
-      return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      return (text || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
     }
 
     async function loadTestConfig() {
@@ -1427,6 +1821,9 @@ HTML_PAGE = """<!DOCTYPE html>
           }
           autoDetectMasterCookie();
           autoDetectChildCookie();
+
+          // Auto-fetch Master Org modules after populating
+          setTimeout(() => fetchMasterModules(false), 200);
         } else {
           alert("No test configuration found in test.json / test file. Please fill the file.");
         }
@@ -1456,6 +1853,9 @@ HTML_PAGE = """<!DOCTYPE html>
           }
           autoDetectMasterCookie();
           autoDetectChildCookie();
+
+          // Auto-fetch Master Org modules after populating
+          setTimeout(() => fetchMasterModules(false), 200);
         } else {
           alert("No saved configuration found.");
         }
@@ -1607,12 +2007,42 @@ class ReplicatorHTTPHandler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode("utf-8"))
 
+        elif parsed.path == "/api/discover-modules":
+            try:
+                payload = json.loads(body) if body else {}
+                service = (payload.get("service") or "").strip().lower() or "erp"
+                master_domain = (payload.get("master_domain") or payload.get("domain") or "localzoho.com").strip()
+                master_org = (payload.get("master_org_id") or "").strip()
+                master_cookie = (payload.get("master_cookie") or "").strip()
+                master_csrf = (payload.get("master_csrf") or "").strip()
+
+                if not master_org or not master_cookie:
+                    self.send_response(400)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"status": "error", "message": "Master Org ID and Master Cookie are required to fetch modules."}).encode("utf-8"))
+                    return
+
+                res_data = discover_master_modules_summary(service, master_domain, master_org, master_cookie, master_csrf)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(res_data).encode("utf-8"))
+
+            except Exception as e:
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({"status": "error", "message": str(e)}).encode("utf-8"))
+
         else:
             self.send_response(404)
             self.end_headers()
 
 
-class ReusableHTTPServer(HTTPServer):
+class ReusableHTTPServer(ThreadingMixIn, HTTPServer):
+    daemon_threads = True
+
     def server_bind(self):
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         super().server_bind()
