@@ -587,7 +587,15 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                     with job_lock: job_state["stats"]["fields_created"] += 1
                     log_message(f"Created field '{label}'.", "success")
                 else:
-                    log_message(f"Failed to create field '{label}': {post_res.text}", "error")
+                    err_json = retry_res.json() if ("{" in retry_res.text and retry_res.text.strip().startswith("{")) else (post_res.json() if ("{" in post_res.text and post_res.text.strip().startswith("{")) else {})
+                    err_code = err_json.get("code")
+                    if err_code == 120113:
+                        log_message(f"Field limit reached for '{label}' ({data_type}) in Child Org (Organization plan quota limit exceeded).", "warning")
+                    elif err_code == 120128:
+                        target_mod = clean_crt.get("related_entity", "unknown")
+                        log_message(f"Cannot create lookup '{label}': Target module '{target_mod}' does not exist in Child Org. Please select and replicate '{target_mod}' first.", "warning")
+                    else:
+                        log_message(f"Failed to create field '{label}': {post_res.text}", "error")
 
     # Subform / Table Subfields
     for t_sec in layout_meta.get("table_sections", []):
