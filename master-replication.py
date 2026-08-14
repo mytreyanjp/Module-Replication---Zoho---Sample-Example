@@ -325,20 +325,18 @@ def build_strict_create_payload(field_dict: dict, child_entity: str, layout_meta
 
     # 6. Lookup Relation Handling
     elif dt == "lookup":
-        parent_ent = (field_dict.get("parent_entity") or 
-                      field_dict.get("relation_entity") or 
-                      field_dict.get("rel_entity") or 
-                      field_dict.get("rel_module") or 
-                      field_dict.get("lookup_entity") or 
-                      field_dict.get("target_entity") or 
-                      field_dict.get("lookup_module") or 
-                      f_meta.get("parent_entity") or 
-                      f_meta.get("relation_entity") or 
-                      f_meta.get("rel_entity") or 
-                      f_meta.get("rel_module") or 
-                      f_meta.get("lookup_entity") or 
-                      field_dict.get("field_preferences", {}).get("parent_entity") or 
-                      field_dict.get("field_preferences", {}).get("rel_entity"))
+        rel_ent = (field_dict.get("related_entity") or 
+                   field_dict.get("parent_entity") or 
+                   field_dict.get("rel_entity") or 
+                   field_dict.get("relation_entity") or 
+                   field_dict.get("rel_module") or 
+                   field_dict.get("lookup_entity") or 
+                   field_dict.get("target_entity") or 
+                   f_meta.get("related_entity") or 
+                   f_meta.get("parent_entity") or 
+                   f_meta.get("relation_entity") or 
+                   field_dict.get("field_preferences", {}).get("related_entity") or 
+                   field_dict.get("field_preferences", {}).get("parent_entity"))
 
         rel_list = (field_dict.get("related_list_name") or 
                     field_dict.get("relation_list_name") or 
@@ -346,30 +344,27 @@ def build_strict_create_payload(field_dict: dict, child_entity: str, layout_meta
                     f_meta.get("related_list_name") or 
                     f_meta.get("relation_list_name") or 
                     f_meta.get("related_list_label") or 
-                    field_dict.get("field_preferences", {}).get("related_list_name") or 
-                    field_dict.get("field_preferences", {}).get("relation_list_name"))
+                    field_dict.get("field_preferences", {}).get("related_list_name"))
 
         if not rel_list:
-            rel_list = f"{str(lbl)} Details" if lbl else "Related Records"
+            clean_entity_label = (layout_meta.get("entity_formatted") or child_entity.replace("cm_", "").replace("_", " ").title())
+            rel_list = f"{clean_entity_label}s" if not clean_entity_label.endswith("s") else clean_entity_label
 
-        if parent_ent:
-            p_ent = str(parent_ent).strip().lower()
-            if p_ent in ("customer", "customers", "client"): p_ent = "customer"
+        if rel_ent:
+            p_ent = str(rel_ent).strip().lower()
+            if p_ent in ("customer", "customers", "client", "clients"): p_ent = "customer"
             elif p_ent in ("vendor", "vendors", "supplier", "suppliers"): p_ent = "vendor"
             elif p_ent in ("salesorder", "salesorders", "sales_order", "sales_orders"): p_ent = "salesorder"
             elif p_ent in ("purchaseorder", "purchaseorders", "purchase_order", "purchase_orders"): p_ent = "purchaseorder"
             elif p_ent in ("warehouse", "warehouses"): p_ent = "warehouse"
-            elif p_ent in ("user", "users", "staff", "employee"): p_ent = "users"
-            payload["parent_entity"] = p_ent
-            payload["relation_entity"] = p_ent
+            elif p_ent in ("user", "users", "staff", "employee", "employees"): p_ent = "users"
+            elif p_ent in ("item", "items"): p_ent = "item"
+            elif p_ent in ("estimate", "estimates", "quote", "quotes"): p_ent = "estimate"
+            elif p_ent in ("invoice", "invoices"): p_ent = "invoice"
+            payload["related_entity"] = p_ent
 
         if rel_list:
             payload["related_list_name"] = str(rel_list).strip()
-            payload["relation_list_name"] = str(rel_list).strip()
-
-        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
-        elif f_meta.get("lookup_type") is not None: payload["lookup_type"] = f_meta["lookup_type"]
-        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     return payload
 
@@ -416,16 +411,22 @@ def build_strict_update_payload(field_dict: dict, child_entity: str, layout_meta
         payload["autonumber_start"] = str(start)
         payload["autonumber_suffix"] = str(suffix)
     elif dt == "lookup":
-        parent_ent = field_dict.get("parent_entity") or field_dict.get("relation_entity") or f_meta.get("parent_entity")
-        rel_list = field_dict.get("related_list_name") or field_dict.get("relation_list_name") or f_meta.get("related_list_name")
-        if parent_ent:
-            payload["parent_entity"] = str(parent_ent).strip().lower()
-            payload["relation_entity"] = str(parent_ent).strip().lower()
+        rel_ent = field_dict.get("related_entity") or field_dict.get("parent_entity") or f_meta.get("related_entity")
+        rel_list = field_dict.get("related_list_name") or f_meta.get("related_list_name")
+        if rel_ent:
+            p_ent = str(rel_ent).strip().lower()
+            if p_ent in ("customer", "customers", "client", "clients"): p_ent = "customer"
+            elif p_ent in ("vendor", "vendors", "supplier", "suppliers"): p_ent = "vendor"
+            elif p_ent in ("salesorder", "salesorders", "sales_order", "sales_orders"): p_ent = "salesorder"
+            elif p_ent in ("purchaseorder", "purchaseorders", "purchase_order", "purchase_orders"): p_ent = "purchaseorder"
+            elif p_ent in ("warehouse", "warehouses"): p_ent = "warehouse"
+            elif p_ent in ("user", "users", "staff", "employee", "employees"): p_ent = "users"
+            elif p_ent in ("item", "items"): p_ent = "item"
+            elif p_ent in ("estimate", "estimates", "quote", "quotes"): p_ent = "estimate"
+            elif p_ent in ("invoice", "invoices"): p_ent = "invoice"
+            payload["related_entity"] = p_ent
         if rel_list:
             payload["related_list_name"] = str(rel_list).strip()
-            payload["relation_list_name"] = str(rel_list).strip()
-        if field_dict.get("lookup_type") is not None: payload["lookup_type"] = field_dict["lookup_type"]
-        if field_dict.get("relation_type") is not None: payload["relation_type"] = field_dict["relation_type"]
 
     for k in ["customfield_values", "values", "options"]:
         if field_dict.get(k):
@@ -531,8 +532,8 @@ def sync_fields_and_build_map(master_entity: str, child_entity: str, headers_m: 
                     for k in ["autonumber_prefix", "autonumber_start", "autonumber_suffix"]:
                         if clean_crt.get(k): min_payload[k] = clean_crt[k]
                 if data_type == "lookup":
-                    for k in ["parent_entity", "relation_entity", "related_list_name", "relation_list_name", "lookup_type", "relation_type"]:
-                        if clean_crt.get(k): min_payload[k] = clean_crt[k]
+                    if clean_crt.get("related_entity"): min_payload["related_entity"] = clean_crt["related_entity"]
+                    if clean_crt.get("related_list_name"): min_payload["related_list_name"] = clean_crt["related_list_name"]
 
                 retry_res = requests.post(FIELDS_ENDPOINT, headers=headers_c, params={"organization_id": CHILD_CONFIG["org_id"]}, json=min_payload, verify=False)
                 if retry_res.status_code in (200, 201) and retry_res.json().get("code") == 0:
