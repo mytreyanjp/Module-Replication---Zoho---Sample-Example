@@ -999,7 +999,7 @@ def replication_worker(config: dict):
                 current_step += 1
                 with job_lock:
                     job_state["progress"] = int((current_step / total_steps) * 100)
-                    job_state["status_text"] = f"Syncing {sm_name} -> {child_org}"
+                    job_state["status_text"] = f"Syncing Layout for {cm_name} -> {child_org}"
                 time.sleep(0.1)
 
             log_message(f"Completed Child Org {child_org}.", "success")
