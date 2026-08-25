@@ -1420,7 +1420,7 @@ HTML_PAGE = """<!DOCTYPE html>
           </div>
           <div class="form-group">
             <label class="form-label">Master Domain</label>
-            <input type="text" class="input-text" id="master-domain" placeholder="e.g. localzoho.com or zoho.com">
+            <input type="text" class="input-text" id="master-domain" value="zoho.in" placeholder="e.g. zoho.in or localzoho.com">
           </div>
           <div class="form-group">
             <label class="form-label">Master Browser Session Cookie</label>
@@ -2006,7 +2006,7 @@ HTML_PAGE = """<!DOCTYPE html>
     }
 
     window.addEventListener("DOMContentLoaded", () => {
-      addChildOrgRow("");
+      loadTestConfig();
     });
   </script>
 </body>
