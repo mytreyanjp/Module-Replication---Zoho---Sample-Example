@@ -71,15 +71,19 @@ public class DiscoveryService {
         List<Map<String, Object>> prSubmods = new ArrayList<>();
 
         for (Map<String, Object> sm : allSubmods) {
+            String pEnt = String.valueOf(sm.getOrDefault("_parent_entity", "")).toLowerCase();
             String ent = String.valueOf(sm.getOrDefault("entity", "")).toLowerCase();
             String name = String.valueOf(sm.getOrDefault("entity_formatted", "")).toLowerCase();
-            if (ent.contains("invoice") || name.contains("invoice")) {
+
+            if (pEnt.equals("invoice") || ent.contains("invoice") || name.contains("invoice")) {
                 invoiceSubmods.add(sm);
-            } else if (ent.contains("bill") || name.contains("bill")) {
+            } else if (pEnt.equals("bill") || ent.contains("bill") || name.contains("bill")) {
                 billSubmods.add(sm);
-            } else if (ent.contains("pr") || name.contains("request") || ent.contains("purchase_request")) {
+            } else if (pEnt.equals("purchase_request") || ent.endsWith("_pr") || ent.contains("_pr_") || ent.contains("purchase_request") || 
+                       name.contains("purchase request") || (name.contains("request") && !ent.endsWith("_so") && !ent.endsWith("_po"))) {
                 prSubmods.add(sm);
-            } else if (ent.contains("so") || name.contains("sales") || name.contains("order")) {
+            } else if (pEnt.equals("salesorder") || ent.endsWith("_so") || ent.contains("_so_") || ent.contains("sales_order") || 
+                       name.contains("sales order") || name.contains(" sales ") || name.endsWith(" so")) {
                 soSubmods.add(sm);
             } else {
                 poSubmods.add(sm);
@@ -108,31 +112,54 @@ public class DiscoveryService {
         ApiClient.ApiResponse res = ApiClient.sendRequest("GET", url, headers, null, null);
         if (res.isSuccess()) {
             Set<String> seen = new HashSet<>();
-            scanForSubmodules(res.json.get("data"), seen, submodules);
+            scanForSubmodules(res.json.get("data"), "", seen, submodules);
         } else {
             AppState.logMessage("Failed to discover Submodules from Master Org " + orgId + ": HTTP " + res.statusCode + " - " + res.getMessage(), "error");
         }
         return submodules;
     }
 
-    private static void scanForSubmodules(Object obj, Set<String> seen, List<Map<String, Object>> out) {
+    private static void scanForSubmodules(Object obj, String currentParent, Set<String> seen, List<Map<String, Object>> out) {
         if (obj instanceof Map) {
             Map<String, Object> map = (Map<String, Object>) obj;
+            
+            String activeParent = currentParent;
+            String groupKey = String.valueOf(map.getOrDefault("group", map.getOrDefault("entity", ""))).toLowerCase();
+            if (groupKey.contains("sales")) {
+                activeParent = "salesorder";
+            } else if (groupKey.contains("purchase_request") || groupKey.contains("purchaserequest")) {
+                activeParent = "purchase_request";
+            } else if (groupKey.contains("invoice")) {
+                activeParent = "invoice";
+            } else if (groupKey.contains("bill")) {
+                activeParent = "bill";
+            } else if (groupKey.contains("purchase")) {
+                activeParent = "purchaseorder";
+            }
+
             Object entity = map.get("entity");
             if (entity instanceof String && ((String) entity).startsWith("cm_") && seen.add((String) entity)) {
+                if (map.containsKey("parent_entity_type")) {
+                    map.put("_parent_entity", String.valueOf(map.get("parent_entity_type")));
+                } else if (map.containsKey("parent_entity")) {
+                    map.put("_parent_entity", String.valueOf(map.get("parent_entity")));
+                } else if (!activeParent.isEmpty()) {
+                    map.put("_parent_entity", activeParent);
+                }
                 out.add(map);
             }
+
             for (Map.Entry<String, Object> entry : map.entrySet()) {
                 if (entry.getKey().contains("sub_module") || entry.getKey().contains("submodule")) {
                     if (entry.getValue() instanceof List) {
-                        for (Object sm : (List<?>) entry.getValue()) scanForSubmodules(sm, seen, out);
+                        for (Object sm : (List<?>) entry.getValue()) scanForSubmodules(sm, activeParent, seen, out);
                     }
                 } else {
-                    scanForSubmodules(entry.getValue(), seen, out);
+                    scanForSubmodules(entry.getValue(), activeParent, seen, out);
                 }
             }
         } else if (obj instanceof List) {
-            for (Object item : (List<?>) obj) scanForSubmodules(item, seen, out);
+            for (Object item : (List<?>) obj) scanForSubmodules(item, currentParent, seen, out);
         }
     }
 }

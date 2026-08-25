@@ -90,10 +90,11 @@ public class ReplicationService {
                         for (Object id : (List<?>) selObj) selectedIds.add(String.valueOf(id));
                     }
 
+                    boolean syncTypes = Boolean.TRUE.equals(syncOpts.getOrDefault(md.key + "_types", true));
                     boolean syncFields = Boolean.TRUE.equals(syncOpts.getOrDefault(md.key + "_fields", true));
                     boolean syncRecords = Boolean.TRUE.equals(syncOpts.getOrDefault(md.key + "_records", true));
 
-                    syncModule(md, mData, selectedIds, mDomain, cDomain, service, mOrg, cOrg, hM, hC, syncFields, syncRecords);
+                    syncModule(md, mData, selectedIds, mDomain, cDomain, service, mOrg, cOrg, hM, hC, syncTypes, syncFields, syncRecords);
                 }
                 orgIdx++;
                 synchronized (AppState.STATE_LOCK) {
@@ -114,7 +115,8 @@ public class ReplicationService {
 
     public static void syncModule(ModuleDescriptor desc, List<Map<String, Object>> masterRecords, Set<String> selectedIds,
                                   String mDomain, String cDomain, String service, String mOrg, String cOrg,
-                                  Map<String, String> hM, Map<String, String> hC, boolean syncFields, boolean syncRecords) {
+                                  Map<String, String> hM, Map<String, String> hC,
+                                  boolean syncTypes, boolean syncFields, boolean syncRecords) {
 
         if (masterRecords == null || masterRecords.isEmpty()) {
             AppState.logMessage("No Master Org data discovered for " + desc.displayName + ". Skipping module. (Click 'Discover Master Metadata' first)", "warning");
@@ -126,6 +128,7 @@ public class ReplicationService {
                 AppState.logMessage("No submodule items selected for " + desc.displayName + ". Skipping.", "info");
                 return;
             }
+
             Map<String, String> submodNamesMap = new HashMap<>();
             if (masterRecords != null) {
                 for (Map<String, Object> mr : masterRecords) {
@@ -138,20 +141,55 @@ public class ReplicationService {
                 }
             }
 
-            for (String submodApi : selectedIds) {
-                if (!submodApi.equals(desc.parentEntity)) {
-                    String displayName = submodNamesMap.getOrDefault(submodApi, "");
-                    syncSubmoduleDefinition(desc.parentEntity, submodApi, displayName, cDomain, service, cOrg, hC);
+            // Step 1: Sync Submodule Definitions (if checked in UI)
+            if (syncTypes) {
+                for (String submodApi : selectedIds) {
+                    if (!submodApi.equals(desc.parentEntity)) {
+                        String displayName = submodNamesMap.getOrDefault(submodApi, "");
+                        syncSubmoduleDefinition(desc.parentEntity, submodApi, displayName, cDomain, service, cOrg, hC);
+                    }
                 }
+            } else {
+                AppState.logMessage("Sync Submodule Definitions is unticked for " + desc.displayName + ". Skipping layout creation.", "info");
             }
-            if (!syncRecords) return;
-        }
 
-        if (syncFields && !desc.parentEntity.isEmpty()) {
-            syncCustomFields(desc.parentEntity, mDomain, cDomain, service, mOrg, cOrg, hM, hC);
-        }
+            // Step 2: Sync Submodule Custom Fields (if checked in UI)
+            if (syncFields) {
+                if (!desc.parentEntity.isEmpty()) {
+                    syncCustomFields(desc.parentEntity, mDomain, cDomain, service, mOrg, cOrg, hM, hC);
+                }
+                for (String submodApi : selectedIds) {
+                    if (!submodApi.equals(desc.parentEntity)) {
+                        syncCustomFields(submodApi, mDomain, cDomain, service, mOrg, cOrg, hM, hC);
+                    }
+                }
+            } else {
+                AppState.logMessage("Sync Custom Fields is unticked for " + desc.displayName + ". Skipping custom fields replication.", "info");
+            }
 
-        if (!syncRecords) return;
+            // Step 3: Sync Submodule Records (if checked in UI)
+            if (syncRecords) {
+                for (String submodApi : selectedIds) {
+                    if (!submodApi.equals(desc.parentEntity)) {
+                        String displayName = submodNamesMap.getOrDefault(submodApi, submodApi);
+                        syncSubmoduleRecords(desc, submodApi, displayName, mDomain, cDomain, service, mOrg, cOrg, hM, hC);
+                    }
+                }
+            } else {
+                AppState.logMessage("Sync Records is unticked for " + desc.displayName + ". Skipping records replication.", "info");
+            }
+            return;
+        } else {
+            // Standard Module Custom Fields Sync (if checked in UI)
+            if (syncFields && !desc.parentEntity.isEmpty()) {
+                syncCustomFields(desc.parentEntity, mDomain, cDomain, service, mOrg, cOrg, hM, hC);
+            }
+
+            if (!syncRecords) {
+                AppState.logMessage("Sync Records is unticked for " + desc.displayName + ". Skipping records replication.", "info");
+                return;
+            }
+        }
 
         List<Map<String, Object>> childRecords = ApiClient.fetchData(desc, cDomain, service, cOrg, hC);
         Map<String, Map<String, Object>> childMap = new HashMap<>();
@@ -348,5 +386,60 @@ public class ReplicationService {
             }
             AppState.logMessage("Failed to create Submodule '" + submodName + "' under '" + parentEntity + "' in Child Org " + cOrg + ": " + errMsg + " (HTTP " + postRes.statusCode + ")", "error");
         }
+    }
+
+    public static void syncSubmoduleRecords(ModuleDescriptor desc, String submodApi, String displayName,
+                                          String mDomain, String cDomain, String service, String mOrg, String cOrg,
+                                          Map<String, String> hM, Map<String, String> hC) {
+        List<Map<String, Object>> masterRecords = ApiClient.fetchSubmoduleRecords(desc.apiEndpoint, submodApi, desc.rootListKey, mDomain, service, mOrg, hM);
+        if (masterRecords == null || masterRecords.isEmpty()) {
+            AppState.logMessage("No Master Org records found for submodule '" + displayName + "' (" + submodApi + ").", "info");
+            return;
+        }
+
+        List<Map<String, Object>> childRecords = ApiClient.fetchSubmoduleRecords(desc.apiEndpoint, submodApi, desc.rootListKey, cDomain, service, cOrg, hC);
+        Set<String> existingChildKeys = new HashSet<>();
+        if (childRecords != null) {
+            for (Map<String, Object> cr : childRecords) {
+                if (cr == null) continue;
+                String num = String.valueOf(cr.getOrDefault(desc.nameKey, "")).trim().toLowerCase();
+                String subj = String.valueOf(cr.getOrDefault("subject", "")).trim().toLowerCase();
+                String cid = String.valueOf(cr.getOrDefault(desc.idKey, "")).trim().toLowerCase();
+                if (!num.isEmpty()) existingChildKeys.add(num);
+                if (!subj.isEmpty()) existingChildKeys.add(subj);
+                if (!cid.isEmpty()) existingChildKeys.add(cid);
+            }
+        }
+
+        int replicated = 0;
+        int skipped = 0;
+
+        for (Map<String, Object> mr : masterRecords) {
+            if (mr == null) continue;
+            String recName = String.valueOf(mr.getOrDefault(desc.nameKey, mr.getOrDefault("subject", ""))).trim();
+            if (recName.isEmpty()) recName = String.valueOf(mr.getOrDefault(desc.idKey, "Record"));
+
+            if (existingChildKeys.contains(recName.toLowerCase())) {
+                AppState.logMessage("Submodule '" + displayName + "' record '" + recName + "' already exists in Child Org " + cOrg + ". Skipping duplicate.", "info");
+                skipped++;
+                continue;
+            }
+
+            Map<String, Object> payload = new LinkedHashMap<>(mr);
+            payload.remove(desc.idKey);
+            payload.remove("id");
+            payload.put("submodule", submodApi);
+
+            String postUrl = String.format("https://%s.%s/api/v3/%s?organization_id=%s", service, cDomain, desc.apiEndpoint, cOrg);
+            ApiClient.ApiResponse postRes = ApiClient.sendRequest("POST", postUrl, hC, SimpleJson.serialize(payload), "application/json");
+            if (postRes.isSuccess()) {
+                AppState.logMessage("Replicated Submodule '" + displayName + "' record '" + recName + "' in Child Org " + cOrg, "success");
+                existingChildKeys.add(recName.toLowerCase());
+                replicated++;
+            } else {
+                AppState.logMessage("Failed to replicate Submodule '" + displayName + "' record '" + recName + "': " + postRes.getMessage(), "error");
+            }
+        }
+        AppState.logMessage(String.format("Submodule '%s' record sync finished: %d replicated, %d skipped (duplicates).", displayName, replicated, skipped), "info");
     }
 }

@@ -161,4 +161,35 @@ public class ApiClient {
         }
         return List.of();
     }
+
+    public static List<Map<String, Object>> fetchSubmoduleRecords(String apiEndpoint, String submodApi, String rootListKey, String domain, String service, String orgId, Map<String, String> headers) {
+        List<Map<String, Object>> results = new ArrayList<>();
+        int page = 1;
+        boolean hasMore = true;
+        while (hasMore && page <= 10) {
+            String url = String.format("https://%s.%s/api/v3/%s?organization_id=%s&submodule=%s&page=%d&per_page=200",
+                    service, domain, apiEndpoint, orgId, submodApi, page);
+            ApiResponse res = sendRequest("GET", url, headers, null, null);
+            if (!res.isSuccess()) {
+                break;
+            }
+
+            List<Object> rawList = (List<Object>) res.json.get(rootListKey);
+            if (rawList == null && rootListKey.equals("purchaserequests")) rawList = (List<Object>) res.json.get("purchase_requests");
+            if (rawList != null) {
+                for (Object item : rawList) {
+                    if (item instanceof Map) results.add((Map<String, Object>) item);
+                }
+            }
+
+            Map<String, Object> pageCtx = (Map<String, Object>) res.json.get("page_context");
+            if (pageCtx != null && pageCtx.get("has_more_page") instanceof Boolean) {
+                hasMore = (Boolean) pageCtx.get("has_more_page");
+            } else {
+                hasMore = false;
+            }
+            page++;
+        }
+        return results;
+    }
 }
